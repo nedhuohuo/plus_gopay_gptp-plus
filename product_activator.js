@@ -1177,4 +1177,94 @@ if (require.main === module) {
     startProductCreation(cdk, console.log).catch(console.error);
 }
 
-module.exports = { startProductCreation };
+/**
+ * 纯 Codex 自动化注册流程（无支付、无协议提取）
+ * 注册成功后直接入库为「正常」状态，可立即出货使用
+ */
+async function startCodexRegistration(progressCallback, options = {}) {
+    let accountAttempt = 0;
+    const runtimeJobKey = String(options.jobKey || 'codex-batch');
+    const ownerKey = `codex:${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+
+    runtimeLog.push({
+        jobKey: runtimeJobKey,
+        level: 'product',
+        source: 'codex',
+        text: `🎬 [Codex 纯注册] 开始批量注册任务`
+    });
+
+    const REGISTRATION_ONLY_PROGRESS = [
+        ['[Step 0] 启动 Stealth 浏览器环境', 5, '正在启动注册浏览器...'],
+        ['注册从后端获取代理', 10, '正在加载代理...'],
+        ['[Step 1] 正在访问 OpenAI', 15, '正在访问注册页...'],
+        ['[Info] 正在输入邮箱', 25, '正在填写邮箱...'],
+        ['[Step 5] 正在从邮箱获取验证码', 40, '正在获取验证码...'],
+        ['[IMAP] 成功获取验证码', 50, '验证码已获取...'],
+        ['[Step 7] 正在获取 Session 信息', 70, '正在获取 Access Token...'],
+        ['成功获取 Access Token', 85, '已获取 Access Token...'],
+        ['[Success] 注册流程全部完成', 100, '注册成功，账号已入库']
+    ];
+
+    while (accountAttempt < CONFIG.MAX_ACCOUNT_RETRIES) {
+        accountAttempt += 1;
+        progressCallback({
+            progress: 5,
+            message: `正在注册第 ${accountAttempt} 个 Codex 账号...`
+        });
+
+        try {
+            const regResult = await runRegistrationProcess((payload) => {
+                // 映射注册进度到纯注册进度条
+                const mapped = getStageProgress(REGISTRATION_ONLY_PROGRESS, payload.message || '', payload.progress || 5, payload.message || '');
+                progressCallback({
+                    ...payload,
+                    progress: mapped.progress,
+                    message: mapped.message
+                });
+            }, runtimeJobKey);
+
+            const { email, accessToken, emailSource, inboxJwt, inboxApiBase } = regResult;
+
+            // 直接入库为正常状态（纯注册，无需支付/协议）
+            await store.upsertPendingProduct(email, '正常');
+            await store.markProductReadyByEmail(email, null, null); // 无需 file_path 和 imap_key（或可扩展）
+
+            // 可选：把 accessToken 存到 token 字段（已有 upsertPendingProduct 内部处理）
+            // 这里简单记录日志
+            runtimeLog.push({
+                jobKey: runtimeJobKey,
+                level: 'success',
+                source: 'codex',
+                text: `✅ [Codex 注册成功] ${email} 已入库，可直接使用`
+            });
+
+            progressCallback({
+                progress: 100,
+                message: `Codex 账号 ${email} 注册成功`,
+                email,
+                accessToken: accessToken ? accessToken.substring(0, 20) + '...' : ''
+            });
+
+            // 单账号注册完成即返回，批量由上层 worker 控制
+            return { success: true, email, accessToken };
+
+        } catch (err) {
+            const msg = String(err.message || err);
+            runtimeLog.push({
+                jobKey: runtimeJobKey,
+                level: 'error',
+                source: 'codex',
+                text: `❌ [Codex 注册失败] 第 ${accountAttempt} 次尝试: ${msg}`
+            });
+
+            if (accountAttempt >= CONFIG.MAX_ACCOUNT_RETRIES) {
+                throw new Error('连续注册失败，请检查邮箱/代理/风控配置');
+            }
+            await sleep(CONFIG.RETRY_DELAY_MS);
+        }
+    }
+
+    throw new Error('Codex 注册任务失败');
+}
+
+module.exports = { startProductCreation, startCodexRegistration };

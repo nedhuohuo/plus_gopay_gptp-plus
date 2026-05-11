@@ -2067,7 +2067,7 @@ app.get('/api/admin/products/:id/export', async (req, res) => {
     }
 });
 
-const { startProductCreation } = require('./product_activator');
+const { startProductCreation, startCodexRegistration } = require('./product_activator');
 
 app.post('/api/admin/products/generate', async (req, res) => {
     const count = Math.max(1, Math.min(Number(req.body?.count) || 1, 100));
@@ -2087,6 +2087,67 @@ app.post('/api/admin/products/generate', async (req, res) => {
             message: `后台成品生产任务已启动，并发上限 ${launched.workerCount}`
         });
     } catch (error) {
+        return res.status(500).json({ success: false, message: error.message });
+    }
+});
+
+// ==================== Codex 纯注册专用 API（本分支核心） ====================
+app.post('/api/admin/codex/register', authenticateAdmin, async (req, res) => {
+    const count = Math.max(1, Math.min(Number(req.body?.count) || 1, 50));
+    const workerCount = Math.max(1, Math.min(Number(req.body?.workerCount) || 2, 5));
+
+    try {
+        await ensureStoreReady();
+        const task = await store.createTaskLog({
+            tokenPreview: 'CODEX_REG',
+            cdkCode: `CODEX_REG:${count}`,
+            status: 'running',
+            progress: 0
+        });
+        const jobKey = task.jobKey;
+
+        let completed = 0;
+        let successCount = 0;
+        let failedCount = 0;
+
+        const runWorker = async () => {
+            while (completed < count) {
+                const idx = ++completed;
+                try {
+                    await startCodexRegistration((p) => {
+                        store.updateTaskLog(jobKey, {
+                            progress: Math.floor((completed / count) * 100),
+                            raw_output: JSON.stringify({ lastMessage: p.message, email: p.email || '' })
+                        }).catch(() => {});
+                        broadcastToTask(jobKey, { type: 'codex-progress', progress: p.progress, message: p.message, email: p.email });
+                    }, { jobKey: `${jobKey}:${idx}` });
+                    successCount++;
+                } catch (e) {
+                    failedCount++;
+                    console.error('[Codex] 注册失败:', e.message);
+                }
+            }
+        };
+
+        const workers = Array.from({ length: workerCount }, () => runWorker());
+        await Promise.all(workers);
+
+        const finalStatus = failedCount === count ? 'failed' : 'success';
+        await store.updateTaskLog(jobKey, {
+            status: finalStatus,
+            progress: 100,
+            raw_output: JSON.stringify({ targetCount: count, successCount, failedCount, workerCount })
+        });
+
+        return res.json({
+            success: true,
+            message: `Codex 纯注册完成：成功 ${successCount}，失败 ${failedCount}`,
+            jobKey,
+            successCount,
+            failedCount
+        });
+    } catch (error) {
+        console.error('[Codex] 批量注册启动失败:', error);
         return res.status(500).json({ success: false, message: error.message });
     }
 });
