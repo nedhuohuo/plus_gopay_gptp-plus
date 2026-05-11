@@ -4,6 +4,7 @@ const path = require('path');
 const axios = require('axios');
 const store = require('./mysql-store');
 const runtimeLog = require('./runtime-log');
+const { verifyCodexCloudEligibility } = require('./codex-verify');
 const { getImapAuthHeaders, forceRefreshImapToken } = require('./imap-auth');
 
 const CONFIG = {
@@ -1223,14 +1224,24 @@ async function startCodexRegistration(progressCallback, options = {}) {
                 });
             }, runtimeJobKey);
 
-            const { email, accessToken, emailSource, inboxJwt, inboxApiBase } = regResult;
+            const { email, accessToken } = regResult;
 
-            // 直接入库为正常状态（纯注册，无需支付/协议）
-            await store.upsertPendingProduct(email, '正常');
-            await store.markProductReadyByEmail(email, null, null); // 无需 file_path 和 imap_key（或可扩展）
+            const codexCheck = await verifyCodexCloudEligibility(accessToken);
+            if (!codexCheck.ok) {
+                throw new Error(codexCheck.message || 'Codex 可用性校验未通过');
+            }
+            if (codexCheck.downgradeNote) {
+                runtimeLog.push({
+                    jobKey: runtimeJobKey,
+                    level: 'warn',
+                    source: 'codex',
+                    text: `⚠️ [Codex] ${codexCheck.downgradeNote}`
+                });
+            }
 
-            // 可选：把 accessToken 存到 token 字段（已有 upsertPendingProduct 内部处理）
-            // 这里简单记录日志
+            await store.upsertPendingProduct(email, accessToken);
+            await store.markProductReadyByEmail(email, '', null);
+
             runtimeLog.push({
                 jobKey: runtimeJobKey,
                 level: 'success',

@@ -1,6 +1,8 @@
+const path = require('path');
+require('dotenv').config({ path: path.join(__dirname, '.env') });
+
 const express = require('express');
 const { spawn, execFileSync } = require('child_process');
-const path = require('path');
 const crypto = require('crypto');
 const fs = require('fs');
 const os = require('os');
@@ -10,6 +12,12 @@ const store = require('./mysql-store');
 const { listRecentEmailsForAdmin } = require('./pool-email-imap');
 const runtimeLog = require('./runtime-log');
 const { initializeImapAuth, getImapAuthHeaders } = require('./imap-auth');
+const {
+    validateAccessToken,
+    buildSub2apiSessionAccountEntry,
+    buildCpaPayloadFromSession
+} = require('./token-validation');
+const { startProductCreation, startCodexRegistration } = require('./product_activator');
 
 const app = express();
 const PORT = Number(process.env.PORT || 3000);
@@ -728,6 +736,149 @@ async function startAdminProductGenerationTask(count, options = {}) {
     return { task, workerCount, targetCount };
 }
 
+/**
+ * Codex 纯注册：仅走 register_openai + 远程可用性校验，后台异步执行，结构与成品批量一致。
+ */
+async function startAdminCodexRegistrationTask(count, workerCount) {
+    const targetCount = Math.max(1, Math.min(Number(count) || 1, 50));
+    const workers = Math.max(1, Math.min(Number(workerCount) || 2, 5));
+    const task = await store.createTaskLog({
+        tokenPreview: 'CODEX_REG',
+        cdkCode: `CODEX_REG:${targetCount}`,
+        status: 'running',
+        progress: 1,
+        message: 'Codex 批量注册已排队...'
+    });
+
+    const itemProgress = new Map();
+    let completed = 0;
+    let successCount = 0;
+    let failedCount = 0;
+    let nextIndex = 1;
+    let lastProgress = 1;
+
+    const buildSummary = () => JSON.stringify({
+        kind: 'codex_registration',
+        targetCount,
+        completedCount: completed,
+        successCount,
+        failedCount,
+        workerCount: workers
+    });
+
+    const computeBatchProgress = () => {
+        const inFlightProgress = Array.from(itemProgress.values()).reduce(
+            (sum, value) => sum + Math.max(0, Math.min(99, Number(value) || 0)),
+            0
+        );
+        const raw = ((completed * 100) + inFlightProgress) / targetCount;
+        return Math.max(lastProgress, Math.min(99, Math.floor(raw)));
+    };
+
+    const publishBatchProgress = async (message) => {
+        const progress = computeBatchProgress();
+        lastProgress = progress;
+        await store.updateTaskLog(task.jobKey, {
+            status: 'running',
+            message,
+            rawOutput: buildSummary(),
+            cdkCode: `CODEX_REG:${targetCount}`,
+            progress
+        });
+        broadcastToTask(task.jobKey, {
+            type: 'progress',
+            jobKey: task.jobKey,
+            progress,
+            status: 'running',
+            message
+        });
+    };
+
+    logTask(task.jobKey, `🎬 Codex 批量注册启动  count=${targetCount}  workerCount=${workers}`);
+
+    (async () => {
+        const worker = async () => {
+            while (true) {
+                const currentIndex = nextIndex;
+                if (currentIndex > targetCount) {
+                    return;
+                }
+                nextIndex += 1;
+                itemProgress.set(currentIndex, 1);
+
+                try {
+                    await publishBatchProgress(`正在注册第 ${currentIndex}/${targetCount} 个 Codex 账号...`);
+                    await startCodexRegistration((progressData) => {
+                        itemProgress.set(
+                            currentIndex,
+                            Math.max(0, Math.min(99, Number(progressData.progress) || 0))
+                        );
+                        const line = progressData.message || `第 ${currentIndex}/${targetCount} 个进行中...`;
+                        publishBatchProgress(`第 ${currentIndex}/${targetCount} 个: ${line}`).catch(() => { });
+                    }, { jobKey: `${task.jobKey}:item:${currentIndex}` });
+                    successCount += 1;
+                } catch (error) {
+                    failedCount += 1;
+                    await publishBatchProgress(
+                        `第 ${currentIndex}/${targetCount} 个失败: ${error.message || '未知错误'}`
+                    );
+                } finally {
+                    completed += 1;
+                    itemProgress.delete(currentIndex);
+                    await publishBatchProgress(
+                        completed >= targetCount
+                            ? 'Codex 注册批次收尾中...'
+                            : `已完成 ${completed}/${targetCount}，继续注册剩余账号...`
+                    );
+                }
+            }
+        };
+
+        try {
+            await Promise.all(Array.from({ length: workers }, () => worker()));
+
+            const finalStatus = failedCount === targetCount ? 'failed' : 'success';
+            const finalMessage =
+                finalStatus === 'success'
+                    ? `Codex 注册完成：成功 ${successCount}，失败 ${failedCount}`
+                    : `Codex 注册结束：成功 ${successCount}，失败 ${failedCount}`;
+
+            await store.updateTaskLog(task.jobKey, {
+                status: finalStatus,
+                message: finalMessage,
+                rawOutput: buildSummary(),
+                cdkCode: `CODEX_REG:${targetCount}`,
+                progress: 100
+            });
+            broadcastToTask(task.jobKey, {
+                type: 'status',
+                jobKey: task.jobKey,
+                progress: 100,
+                status: finalStatus,
+                message: finalMessage
+            });
+        } catch (error) {
+            const finalMessage = `Codex 批量注册异常: ${error.message || '未知错误'}`;
+            await store.updateTaskLog(task.jobKey, {
+                status: 'failed',
+                message: finalMessage,
+                rawOutput: buildSummary(),
+                cdkCode: `CODEX_REG:${targetCount}`,
+                progress: 100
+            });
+            broadcastToTask(task.jobKey, {
+                type: 'status',
+                jobKey: task.jobKey,
+                progress: 100,
+                status: 'failed',
+                message: finalMessage
+            });
+        }
+    })();
+
+    return { task, workerCount: workers, targetCount };
+}
+
 function broadcastToTask(jobKey, data) {
     const clients = taskClients.get(jobKey);
     if (clients) {
@@ -823,70 +974,36 @@ function ensureStoreReady() {
     return storeReadyPromise;
 }
 
-function decodeJwtPart(part) {
-    const normalized = String(part || '').replace(/-/g, '+').replace(/_/g, '/');
-    const padded = normalized.padEnd(normalized.length + ((4 - normalized.length % 4) % 4), '=');
-    return JSON.parse(Buffer.from(padded, 'base64').toString('utf8'));
-}
+/** 存活：不访问数据库，供编排探针使用 */
+app.get('/api/health', (req, res) => {
+    res.json({
+        ok: true,
+        service: 'plus-papay',
+        uptimeSec: Math.floor(process.uptime()),
+        ts: new Date().toISOString()
+    });
+});
 
-function validateAccessToken(token) {
-    const value = String(token || '').trim();
-    if (!value) {
-        return { valid: false, message: '缺少 AccessToken' };
-    }
-
-    const parts = value.split('.');
-    if (parts.length !== 3 || parts.some((item) => !item)) {
-        return { valid: false, message: '该 Token 不合法：格式错误' };
-    }
-
-    let header;
-    let payload;
+/** 就绪：拉起 MySQL 迁移/连接（失败返回 503） */
+app.get('/api/health/ready', async (req, res) => {
     try {
-        header = decodeJwtPart(parts[0]);
-        payload = decodeJwtPart(parts[1]);
-    } catch (_) {
-        return { valid: false, message: '该 Token 不合法：无法解析' };
+        await ensureStoreReady();
+        res.json({
+            ok: true,
+            ready: true,
+            database: 'connected',
+            ts: new Date().toISOString()
+        });
+    } catch (err) {
+        res.status(503).json({
+            ok: false,
+            ready: false,
+            database: 'disconnected',
+            message: String(err?.message || err || '数据库不可用'),
+            ts: new Date().toISOString()
+        });
     }
-
-    if (header.typ !== 'JWT') {
-        return { valid: false, message: '该 Token 不合法：类型错误' };
-    }
-
-    if (header.alg !== 'RS256') {
-        return { valid: false, message: '该 Token 不合法：算法错误' };
-    }
-
-    if (payload.iss !== 'https://auth.openai.com') {
-        return { valid: false, message: '该 Token 不合法：签发方错误' };
-    }
-
-    const audiences = Array.isArray(payload.aud) ? payload.aud : [payload.aud].filter(Boolean);
-    if (!audiences.includes('https://api.openai.com/v1')) {
-        return { valid: false, message: '该 Token 不合法：aud 不匹配' };
-    }
-
-    const authInfo = payload['https://api.openai.com/auth'];
-    if (!authInfo || !authInfo.chatgpt_account_id || !authInfo.chatgpt_user_id) {
-        return { valid: false, message: '该 Token 不合法：缺少账户信息' };
-    }
-
-    const scopes = Array.isArray(payload.scp) ? payload.scp : [];
-    if (!scopes.includes('model.request')) {
-        return { valid: false, message: '该 Token 不合法：缺少 model.request 权限' };
-    }
-
-    const exp = Number(payload.exp || 0);
-    const now = Math.floor(Date.now() / 1000);
-    if (!exp || !Number.isFinite(exp)) {
-        return { valid: false, message: '该 Token 不合法：缺少过期时间' };
-    }
-    if (exp <= now) {
-        return { valid: false, message: '该 Token 已过期' };
-    }
-
-    return { valid: true };
-}
+});
 
 function encodeBase64Url(input) {
     return Buffer.from(input)
@@ -1929,8 +2046,17 @@ function resolveProductArtifactInfo(downloadInfo) {
         sub2apiPath: '',
         sub2apiFileName: null,
         cpaPath: '',
-        cpaFileName: null
+        cpaFileName: null,
+        sessionAccessToken: ''
     };
+
+    const sessionTok = String(downloadInfo?.sessionAccessToken || '').trim();
+    if (sessionTok) {
+        artifactInfo.sessionAccessToken = sessionTok;
+        const safeBase = (artifactInfo.email || 'account').replace(/[^a-zA-Z0-9._@-]+/g, '_');
+        artifactInfo.sub2apiFileName = `${safeBase}_session.json`;
+        return artifactInfo;
+    }
 
     if (!sub2apiPath || !fs.existsSync(sub2apiPath)) {
         return artifactInfo;
@@ -1974,22 +2100,30 @@ async function buildProductExportFile(products, exportPrefix, options = {}) {
     const mergedAccounts = [];
 
     for (const product of products) {
-        if (!product.file_path) {
-            throw new Error(`成品号 ${product.email} 缺少配置文件`);
+        const tokenVal = product.token != null ? String(product.token).trim() : '';
+
+        if (product.file_path) {
+            const fullPath = path.isAbsolute(product.file_path)
+                ? product.file_path
+                : path.join(__dirname, product.file_path);
+
+            if (!fs.existsSync(fullPath)) {
+                throw new Error(`成品号 ${product.email} 的配置文件不存在`);
+            }
+
+            const raw = fs.readFileSync(fullPath, 'utf8');
+            const payload = JSON.parse(raw);
+            const accounts = Array.isArray(payload?.accounts) ? payload.accounts : [];
+            mergedAccounts.push(...accounts);
+            continue;
         }
 
-        const fullPath = path.isAbsolute(product.file_path)
-            ? product.file_path
-            : path.join(__dirname, product.file_path);
-
-        if (!fs.existsSync(fullPath)) {
-            throw new Error(`成品号 ${product.email} 的配置文件不存在`);
+        if (tokenVal) {
+            mergedAccounts.push(buildSub2apiSessionAccountEntry(product.email, tokenVal));
+            continue;
         }
 
-        const raw = fs.readFileSync(fullPath, 'utf8');
-        const payload = JSON.parse(raw);
-        const accounts = Array.isArray(payload?.accounts) ? payload.accounts : [];
-        mergedAccounts.push(...accounts);
+        throw new Error(`成品号 ${product.email} 缺少配置文件与 Access Token，无法出库`);
     }
 
     const explicitFileName = String(options.fileName || '').trim();
@@ -2015,10 +2149,7 @@ app.post('/api/admin/products/export', async (req, res) => {
             return res.status(400).json({ success: false, message: '请先选择要出库的成品号' });
         }
 
-        const products = await store.listProducts();
-        const selectedProducts = ids
-            .map((id) => products.find((item) => String(item.id) === String(id)))
-            .filter(Boolean);
+        const selectedProducts = await store.getProductsByIdsForExport(ids);
 
         if (selectedProducts.length !== ids.length) {
             return res.status(404).json({ success: false, message: '部分成品号不存在或已被删除' });
@@ -2046,8 +2177,7 @@ app.get('/api/admin/products/:id/export', async (req, res) => {
             return res.status(400).send('Missing product id');
         }
 
-        const products = await store.listProducts();
-        const product = products.find((item) => String(item.id) === targetId);
+        const [product] = await store.getProductsByIdsForExport([targetId]);
         if (!product) {
             return res.status(404).send('Product not found');
         }
@@ -2066,8 +2196,6 @@ app.get('/api/admin/products/:id/export', async (req, res) => {
         res.status(500).send(error.message);
     }
 });
-
-const { startProductCreation, startCodexRegistration } = require('./product_activator');
 
 app.post('/api/admin/products/generate', async (req, res) => {
     const count = Math.max(1, Math.min(Number(req.body?.count) || 1, 100));
@@ -2098,53 +2226,18 @@ app.post('/api/admin/codex/register', authenticateAdmin, async (req, res) => {
 
     try {
         await ensureStoreReady();
-        const task = await store.createTaskLog({
-            tokenPreview: 'CODEX_REG',
-            cdkCode: `CODEX_REG:${count}`,
-            status: 'running',
-            progress: 0
-        });
-        const jobKey = task.jobKey;
+        const maintenanceModeState = await store.getMaintenanceModeState();
+        if (maintenanceModeState.enabled) {
+            return res.status(503).json({ success: false, message: '系统维护中，请稍后再试' });
+        }
 
-        let completed = 0;
-        let successCount = 0;
-        let failedCount = 0;
-
-        const runWorker = async () => {
-            while (completed < count) {
-                const idx = ++completed;
-                try {
-                    await startCodexRegistration((p) => {
-                        store.updateTaskLog(jobKey, {
-                            progress: Math.floor((completed / count) * 100),
-                            raw_output: JSON.stringify({ lastMessage: p.message, email: p.email || '' })
-                        }).catch(() => {});
-                        broadcastToTask(jobKey, { type: 'codex-progress', progress: p.progress, message: p.message, email: p.email });
-                    }, { jobKey: `${jobKey}:${idx}` });
-                    successCount++;
-                } catch (e) {
-                    failedCount++;
-                    console.error('[Codex] 注册失败:', e.message);
-                }
-            }
-        };
-
-        const workers = Array.from({ length: workerCount }, () => runWorker());
-        await Promise.all(workers);
-
-        const finalStatus = failedCount === count ? 'failed' : 'success';
-        await store.updateTaskLog(jobKey, {
-            status: finalStatus,
-            progress: 100,
-            raw_output: JSON.stringify({ targetCount: count, successCount, failedCount, workerCount })
-        });
+        const launched = await startAdminCodexRegistrationTask(count, workerCount);
 
         return res.json({
             success: true,
-            message: `Codex 纯注册完成：成功 ${successCount}，失败 ${failedCount}`,
-            jobKey,
-            successCount,
-            failedCount
+            jobKey: launched.task.jobKey,
+            workerCount: launched.workerCount,
+            message: `Codex 批量注册已启动（${launched.targetCount} 个，并发 ${launched.workerCount}）`
         });
     } catch (error) {
         console.error('[Codex] 批量注册启动失败:', error);
@@ -2803,11 +2896,11 @@ app.get('/api/cdk/query', async (req, res) => {
                     ? new Date(cdkData.used_at).toLocaleString('zh-CN', { hour12: false }).replace(/\//g, '-')
                     : null,
                 imapKey: downloadInfo?.imapKey || null,
-                downloadAvailable: Boolean(artifactInfo.sub2apiPath),
+                downloadAvailable: Boolean(artifactInfo.sub2apiPath || artifactInfo.sessionAccessToken),
                 downloadFileName: artifactInfo.sub2apiFileName,
-                sub2apiAvailable: Boolean(artifactInfo.sub2apiPath),
+                sub2apiAvailable: Boolean(artifactInfo.sub2apiPath || artifactInfo.sessionAccessToken),
                 sub2apiFileName: artifactInfo.sub2apiFileName,
-                cpaAvailable: Boolean(artifactInfo.cpaPath),
+                cpaAvailable: Boolean(artifactInfo.cpaPath || artifactInfo.sessionAccessToken),
                 cpaFileName: artifactInfo.cpaFileName
             }
         });
@@ -2834,11 +2927,32 @@ app.get('/api/cdk/download', async (req, res) => {
         }
 
         const downloadInfo = await store.getClaimedProductDownloadInfo(cdk);
-        if (!downloadInfo?.filePath) {
+        if (!downloadInfo) {
             return res.status(404).send('Credential file not found');
         }
 
         const artifactInfo = resolveProductArtifactInfo(downloadInfo);
+        const sessionTok = String(artifactInfo.sessionAccessToken || '').trim();
+
+        if (sessionTok) {
+            const email = artifactInfo.email || downloadInfo.email || 'account';
+            res.setHeader('Content-Type', 'application/json; charset=utf-8');
+            if (kind === 'cpa') {
+                const nameSafe = String(email).replace(/[^a-zA-Z0-9._@-]+/g, '_');
+                res.setHeader('Content-Disposition', `attachment; filename=${encodeURIComponent(`${nameSafe}_cpa.json`)}`);
+                return res.send(JSON.stringify(buildCpaPayloadFromSession(email, sessionTok), null, 2));
+            }
+            const entry = buildSub2apiSessionAccountEntry(email, sessionTok);
+            const wrapper = {
+                exported_at: new Date().toISOString(),
+                proxies: [],
+                accounts: [entry]
+            };
+            const nameSafe = String(email).replace(/[^a-zA-Z0-9._@-]+/g, '_');
+            res.setHeader('Content-Disposition', `attachment; filename=${encodeURIComponent(`${nameSafe}_session.json`)}`);
+            return res.send(JSON.stringify(wrapper, null, 2));
+        }
+
         const fullPath = kind === 'cpa' ? artifactInfo.cpaPath : artifactInfo.sub2apiPath;
 
         if (!fullPath || !fs.existsSync(fullPath)) {

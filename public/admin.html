@@ -2311,11 +2311,20 @@ http://USER-session-{session}:PASS@your-proxy.example.com:1000"></textarea>
             <div class="panel">
                 <div class="panel-header" style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 24px;">
                     <div class="panel-title">账号资源管理</div>
-                    <div class="panel-actions" style="display: flex; gap: 12px; align-items: center;">
-                        <input type="number" id="product_gen_count" value="1" min="1" max="100" class="asset-input" style="width: 80px;" placeholder="数量">
+                    <div class="panel-actions" style="display: flex; gap: 12px; align-items: center; flex-wrap: wrap;">
+                        <span style="font-size: 12px; color: var(--text-dim);">Plus 成品</span>
+                        <input type="number" id="product_gen_count" value="1" min="1" max="100" class="asset-input" style="width: 80px;" placeholder="数量" title="成品批量数量">
                         <button class="btn btn-primary" onclick="startProductGeneration(this)">
                             <i data-lucide="play"></i>
                             开始生产
+                        </button>
+                        <span style="width: 1px; height: 24px; background: rgba(255,255,255,0.12); margin: 0 4px;"></span>
+                        <span style="font-size: 12px; color: var(--text-dim);">Codex 纯注册</span>
+                        <input type="number" id="codex_reg_count" value="1" min="1" max="50" class="asset-input" style="width: 72px;" placeholder="数量" title="注册账号数量">
+                        <input type="number" id="codex_reg_workers" value="2" min="1" max="5" class="asset-input" style="width: 72px;" placeholder="并发" title="并发 worker 数">
+                        <button class="btn btn-primary" style="background: linear-gradient(90deg, #6366f1, #8b5cf6);" onclick="startCodexRegistrationBatch(this)">
+                            <i data-lucide="terminal"></i>
+                            Codex 批量注册
                         </button>
                     </div>
                 </div>
@@ -4577,6 +4586,18 @@ http://USER-session-{session}:PASS@your-proxy.example.com:1000"></textarea>
                 loadingText: '生产中...',
                 initialText: `准备生产 ${count} 个成品号...`,
                 failMessage: '后台成品生产启动失败'
+            });
+        }
+
+        async function startCodexRegistrationBatch(btn) {
+            const count = Math.max(1, Math.min(parseInt(document.getElementById('codex_reg_count').value, 10) || 1, 50));
+            const workerCount = Math.max(1, Math.min(parseInt(document.getElementById('codex_reg_workers').value, 10) || 2, 5));
+            await runAdminProductGeneration(btn, '/api/admin/codex/register', { count, workerCount }, {
+                count,
+                loadingText: 'Codex 注册中...',
+                initialText: `准备批量注册 ${count} 个 Codex 账号（并发 ${workerCount}）...`,
+                failMessage: 'Codex 批量注册启动失败',
+                runningText: `Codex 批量注册已启动，并发 ${workerCount}`
             });
         }
 

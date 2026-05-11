@@ -2,13 +2,37 @@
 
 > **Base URL**: `http://localhost:3000`（以实际部署地址为准）
 >
-> 本文档仅包含**前台用户**使用的接口，不包含管理后台（`/admin/*`）相关接口。
+> 本文档以历史结构为主；**真实路由请以仓库根目录 `server.js` 为准**。配置请复制 `.env.example` 为 `.env`（`server.js` 使用 `dotenv` 自动加载）。
+>
+> **已知文档滞后**：原 **§1 `/api/redeem*`** 在当前代码中**不存在**，请勿依赖；用户侧请使用 **§2 CDK**、**`POST /api/redeem-product`**、**`POST /api/run-process`** 等（见下文摘要）。
+
+---
+
+## 0. 健康检查（运维 / Smoke）
+
+无需鉴权。
+
+| 方法 | 路径 | 说明 |
+|------|------|------|
+| GET | `/api/health` | 存活探测，不连接数据库 |
+| GET | `/api/health/ready` | 就绪探测，执行数据库 `ensureReady`；MySQL 不可用返回 **503** |
+
+本地验收：`npm start` 后执行 `npm run test:smoke`；MySQL 就绪后执行 `npm run test:smoke:ready`。
+
+### 0.1 管理端补充：Codex 批量注册
+
+需后台登录 **Bearer** token。
+
+| 方法 | 路径 | 说明 |
+|------|------|------|
+| POST | `/api/admin/codex/register` | Body: `{ "count": number, "workerCount": number }`，异步批次，与 WebSocket 任务进度一致 |
 
 ---
 
 ## 目录
 
-- [1. 兑换码相关接口](#1-兑换码相关接口)
+- [0. 健康检查（运维 / Smoke）](#0-健康检查运维--smoke)
+- [1. 兑换码相关接口](#1-兑换码相关接口)（**已移除，文档保留仅供参考**）
   - [1.1 使用兑换码](#11-使用兑换码)
   - [1.2 查询兑换码状态](#12-查询兑换码状态)
 - [2. CDK 相关接口](#2-cdk-相关接口)
@@ -29,11 +53,13 @@
 
 ## 1. 兑换码相关接口
 
-### 1.1 使用兑换码
+> **⚠️ 当前 `server.js` 未注册以下接口。** 本节仅作历史说明，勿对接生产。
 
-**POST** `/api/redeem`
+### 1.1 使用兑换码（已移除）
 
-使用兑换码发起 PayPal 充值请求。
+**POST** `/api/redeem` — **不存在于当前代码库**
+
+历史描述：使用兑换码发起 PayPal 充值请求。**请使用 `POST /api/redeem-product`（成品 CDK）或与 CDK 配套的自助流程。**
 
 #### 请求参数
 
@@ -81,49 +107,11 @@
 
 ---
 
-### 1.2 查询兑换码状态
+### 1.2 查询兑换码状态（已移除）
 
-**GET** `/api/redeem/status?code=xxx`
+**GET** `/api/redeem/status` — **不存在于当前代码库**
 
-查询兑换码的当前状态和充值记录。
-
-#### 请求参数
-
-| 参数 | 类型 | 必填 | 说明 |
-|------|------|------|------|
-| `code` | string (query) | ✅ | 兑换码 |
-
-#### 成功响应
-
-```json
-{
-  "success": true,
-  "data": {
-    "status": "已使用",
-    "amount": 50,
-    "createdAt": "2025-01-15 14:30:00",
-    "usedAt": "2025-01-15 15:00:00",
-    "paypalEmail": "user@example.com",
-    "paypalOrderId": "PAYPAL_ORDER_ID"
-  }
-}
-```
-
-| 字段 | 类型 | 说明 |
-|------|------|------|
-| `data.status` | string | 状态：`未使用` / `已使用` |
-| `data.amount` | number \| null | 充值金额（USD） |
-| `data.createdAt` | string | 创建时间 |
-| `data.usedAt` | string \| null | 使用时间 |
-| `data.paypalEmail` | string \| null | PayPal 收款邮箱 |
-| `data.paypalOrderId` | string \| null | PayPal 订单号 |
-
-#### 失败响应
-
-| HTTP 状态码 | 错误信息 | 说明 |
-|-------------|----------|------|
-| 400 | `请输入查询兑换码` | 未提供兑换码 |
-| 404 | `未找到该兑换码记录` | 兑换码不存在 |
+等价能力请使用 **`GET /api/cdk/query?cdk=...`**（见 [§2.2](#22-查询-cdk-状态)）。
 
 ---
 

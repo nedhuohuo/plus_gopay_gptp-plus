@@ -5,7 +5,7 @@ const mysql = require('mysql2/promise');
 
 const DB_HOST = process.env.DB_HOST || '127.0.0.1';
 const DB_PORT = Number(process.env.DB_PORT || 3306);
-const DB_NAME = process.env.DB_NAME || 'gpt';
+const DB_NAME = process.env.DB_NAME || 'plus_papay';
 const DB_USER = process.env.DB_USER || 'root';
 const DB_PASSWORD = process.env.DB_PASSWORD || '';
 
@@ -1396,9 +1396,18 @@ async function deleteTaskLogByJobKey(jobKey) {
 }
 
 async function updateTaskLog(jobKey, { status, message, rawOutput, cdkCode, phone, cardLast4, progress }) {
+    const statusArg = status !== undefined ? String(status) : null;
+    const messageArg = message !== undefined ? String(message) : null;
+    const rawArg = rawOutput !== undefined ? String(rawOutput) : null;
+    const progressArg =
+        progress !== undefined && Number.isFinite(Number(progress)) ? Number(progress) : null;
+    const cdkArg = cdkCode !== undefined ? String(cdkCode || '') : null;
+    const phoneArg = phone !== undefined ? String(phone || '') : null;
+    const cardArg = cardLast4 !== undefined ? String(cardLast4 || '') : null;
+
     await runExecute(
         `UPDATE task_logs
-         SET status = ?,
+         SET status = COALESCE(?, status),
              message = COALESCE(?, message),
              raw_output = COALESCE(?, raw_output),
              progress = GREATEST(progress, COALESCE(?, progress)),
@@ -1407,16 +1416,59 @@ async function updateTaskLog(jobKey, { status, message, rawOutput, cdkCode, phon
              card_last4 = COALESCE(?, card_last4)
          WHERE job_key = ?`,
         [
-            String(status),
-            message || null,
-            rawOutput || null,
-            progress == null ? null : Number(progress),
-            cdkCode || null,
-            phone || null,
-            cardLast4 || null,
+            statusArg,
+            messageArg,
+            rawArg,
+            progressArg,
+            cdkArg,
+            phoneArg,
+            cardArg,
             String(jobKey)
         ]
     );
+}
+
+function pickProductDownloadFromRow(product, hints = {}) {
+    if (!product) {
+        return null;
+    }
+    const email = String(product.email || '').trim();
+    const fp = String(hints.filePath || product.file_path || '').trim();
+    const ik = String(hints.imapKey || product.imap_key || '').trim();
+    const tok = product.token != null ? String(product.token).trim() : '';
+
+    if (fp) {
+        return { email, filePath: fp, imapKey: ik };
+    }
+    if (tok) {
+        return { email, filePath: '', imapKey: ik, sessionAccessToken: tok };
+    }
+    return null;
+}
+
+/** 管理端批量出库：含 token，按请求 id 顺序返回 */
+async function getProductsByIdsForExport(ids) {
+    const normalized = [
+        ...new Set(
+            (Array.isArray(ids) ? ids : [])
+                .map((id) => String(id || '').trim())
+                .filter((id) => id !== '' && Number.isFinite(Number(id)))
+        )
+    ].map((id) => String(Number(id)));
+
+    if (normalized.length === 0) {
+        return [];
+    }
+
+    const placeholders = normalized.map(() => '?').join(', ');
+    const rows = await runQuery(
+        `SELECT id, email, token, file_path, imap_key, status, shipped, created_at
+         FROM product_assets
+         WHERE id IN (${placeholders})`,
+        normalized
+    );
+    const byId = new Map(rows.map((r) => [String(r.id), r]));
+    return normalized.map((id) => byId.get(id)).filter(Boolean);
 }
 
 async function listProducts() {
@@ -1629,52 +1681,35 @@ async function getClaimedProductDownloadInfo(cdk) {
         imapKey = String(parsed?.imapKey || '').trim();
     } catch (_) { }
 
-    if (filePath && imapKey) {
+    if (filePath) {
         return {
             email,
             filePath,
-            imapKey
+            imapKey: imapKey || ''
         };
     }
 
     if (!email) {
         const claimedRows = await runQuery(
-            `SELECT email, imap_key, file_path
+            `SELECT email, imap_key, file_path, token
              FROM product_assets
              WHERE claimed_cdk = ?
              ORDER BY id DESC
              LIMIT 1`,
             [String(cdk)]
         );
-        const claimedProduct = claimedRows[0];
-        if (!claimedProduct || !claimedProduct.file_path) {
-            return null;
-        }
-        return {
-            email: claimedProduct.email,
-            filePath: filePath || claimedProduct.file_path,
-            imapKey: imapKey || claimedProduct.imap_key || ''
-        };
+        return pickProductDownloadFromRow(claimedRows[0], { filePath, imapKey });
     }
 
     const productRows = await runQuery(
-        `SELECT email, imap_key, file_path, status, shipped
+        `SELECT email, imap_key, file_path, token, status, shipped
          FROM product_assets
          WHERE email = ?
          ORDER BY id DESC
          LIMIT 1`,
         [email]
     );
-    const product = productRows[0];
-    if (!product || !product.file_path) {
-        return null;
-    }
-
-    return {
-        email: product.email,
-        filePath: filePath || product.file_path,
-        imapKey: imapKey || product.imap_key || ''
-    };
+    return pickProductDownloadFromRow(productRows[0], { filePath, imapKey });
 }
 
 module.exports = {
@@ -1738,6 +1773,7 @@ module.exports = {
     markProductShippedByEmail,
     claimProductAccount,
     getClaimedProductDownloadInfo,
+    getProductsByIdsForExport,
     connectionInfo: {
         host: DB_HOST,
         port: DB_PORT,

@@ -6,7 +6,9 @@
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
-    "start:headful": "cross-env HEADFUL=1 node server.js"
+    "start:headful": "cross-env HEADFUL=1 node server.js",
+    "test:smoke": "node scripts/smoke-health.js",
+    "test:smoke:ready": "node scripts/smoke-health.js --ready"
   },
   "engines": {
     "node": ">=20"
@@ -15,6 +17,7 @@
     "axios": "^1.16.0",
     "cors": "^2.8.6",
     "crypto": "^1.0.1",
+    "dotenv": "^16.6.1",
     "express": "^4.18.2",
     "fs-extra": "^11.3.4",
     "imapflow": "^1.3.3",
