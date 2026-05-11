@@ -163,9 +163,25 @@ SMS_API_KEY=<sms-platform-key>
 
 > 银行卡 / 手机号 / 邮箱建议**通过后台「资产池」入库管理**，而不是写在 `.env` 里。
 
+如需自建 OpenAI 注册验证码中转，项目内置了最小版 `mail-gateway`。先在 `.env` 中配置：
+
+```env
+IMAP_API_BASE=http://127.0.0.1:4010
+IMAP_ADMIN_PASSWORD=<gateway-password>
+MAIL_GATEWAY_ADMIN_PASSWORD=<gateway-password>
+MAIL_GATEWAY_IMAP_HOST=<imap-host>
+MAIL_GATEWAY_IMAP_USER=<imap-user>
+MAIL_GATEWAY_IMAP_PASSWORD=<imap-password-or-app-password>
+```
+
+然后先启动 `npm run start:mail-gateway`，再启动主服务。完整说明见 [mail-gateway/README.md](mail-gateway/README.md)。
+
 ### 4. 启动
 
 ```bash
+# 可选：自建验证码中转
+npm run start:mail-gateway
+
 # Linux / macOS
 DB_HOST=127.0.0.1 DB_PORT=3306 DB_USER=root DB_PASSWORD=xxx DB_NAME=plus_papay node server.js
 

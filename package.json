@@ -6,6 +6,7 @@
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
+    "start:mail-gateway": "node mail-gateway/server.js",
     "start:headful": "cross-env HEADFUL=1 node server.js",
     "test:smoke": "node scripts/smoke-health.js",
     "test:smoke:ready": "node scripts/smoke-health.js --ready"

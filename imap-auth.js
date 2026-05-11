@@ -1,8 +1,6 @@
 const axios = require('axios');
 
-const IMAP_BASE_URL = 'https://imap.chiyiyi.cloud';
-const IMAP_LOGIN_URL = `${IMAP_BASE_URL}/api/login`;
-const IMAP_PASSWORD = process.env.IMAP_ADMIN_PASSWORD || '';
+const DEFAULT_IMAP_BASE_URL = 'https://imap.chiyiyi.cloud';
 const IMAP_REFRESH_INTERVAL_MS = 60 * 60 * 1000;
 
 let cachedToken = '';
@@ -10,6 +8,66 @@ let tokenIssuedAt = 0;
 let refreshPromise = null;
 let refreshTimer = null;
 let started = false;
+
+function getImapAdminPassword() {
+    return String(process.env.IMAP_ADMIN_PASSWORD || '').trim();
+}
+
+function getImapApiBase() {
+    return String(process.env.IMAP_API_BASE || DEFAULT_IMAP_BASE_URL).trim().replace(/\/+$/, '') || DEFAULT_IMAP_BASE_URL;
+}
+
+function getImapAdminUrl(pathname) {
+    const path = String(pathname || '').startsWith('/')
+        ? String(pathname || '')
+        : `/${String(pathname || '')}`;
+    return `${getImapApiBase()}${path}`;
+}
+
+function buildImapConfigMissingError() {
+    const error = new Error('IMAP 配置缺失：请在 .env 中设置 IMAP_ADMIN_PASSWORD');
+    error.code = 'IMAP_CONFIG_MISSING';
+    return error;
+}
+
+function ensureImapConfig() {
+    const password = getImapAdminPassword();
+    if (!password) {
+        throw buildImapConfigMissingError();
+    }
+    return password;
+}
+
+function formatHttpErrorDetails(error) {
+    if (!error || typeof error !== 'object') {
+        return String(error || 'unknown error');
+    }
+
+    const status = Number(error?.response?.status || 0);
+    const body = error?.response?.data;
+    const bodyText = body == null
+        ? ''
+        : (typeof body === 'string'
+            ? body
+            : JSON.stringify(body));
+    const compactBody = bodyText
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 300);
+    const statusText = status > 0 ? `HTTP ${status}` : '';
+    const message = String(error.message || error.code || 'request failed');
+
+    if (statusText && compactBody) {
+        return `${statusText} ${message} body=${compactBody}`;
+    }
+    if (statusText) {
+        return `${statusText} ${message}`;
+    }
+    if (compactBody) {
+        return `${message} body=${compactBody}`;
+    }
+    return message;
+}
 
 function scheduleRefresh() {
     if (refreshTimer) {
@@ -32,14 +90,16 @@ async function refreshImapToken(force = false) {
         return cachedToken;
     }
 
+    const password = ensureImapConfig();
+
     if (refreshPromise) {
         return refreshPromise;
     }
 
     refreshPromise = (async () => {
         const response = await axios.post(
-            IMAP_LOGIN_URL,
-            { password: IMAP_PASSWORD },
+            getImapAdminUrl('/api/login'),
+            { password },
             {
                 headers: {
                     'Content-Type': 'application/json',
@@ -102,5 +162,8 @@ module.exports = {
     initializeImapAuth,
     ensureImapToken,
     forceRefreshImapToken,
-    getImapAuthHeaders
+    getImapAuthHeaders,
+    formatHttpErrorDetails,
+    getImapApiBase,
+    getImapAdminUrl
 };

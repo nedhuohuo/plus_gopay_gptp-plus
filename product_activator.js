@@ -1226,11 +1226,20 @@ async function startCodexRegistration(progressCallback, options = {}) {
 
             const { email, accessToken } = regResult;
 
-            const codexCheck = await verifyCodexCloudEligibility(accessToken);
+            await store.upsertReadySessionProduct(email, accessToken);
+
+            const codexCheck = await verifyCodexCloudEligibility(accessToken).catch((error) => ({
+                ok: false,
+                message: error.message || 'Codex 可用性校验异常'
+            }));
             if (!codexCheck.ok) {
-                throw new Error(codexCheck.message || 'Codex 可用性校验未通过');
-            }
-            if (codexCheck.downgradeNote) {
+                runtimeLog.push({
+                    jobKey: runtimeJobKey,
+                    level: 'warn',
+                    source: 'codex',
+                    text: `⚠️ [Codex] 可用性校验未通过，但账号已注册并按 session token 入库: ${codexCheck.message || '未知原因'}`
+                });
+            } else if (codexCheck.downgradeNote) {
                 runtimeLog.push({
                     jobKey: runtimeJobKey,
                     level: 'warn',
@@ -1238,9 +1247,6 @@ async function startCodexRegistration(progressCallback, options = {}) {
                     text: `⚠️ [Codex] ${codexCheck.downgradeNote}`
                 });
             }
-
-            await store.upsertPendingProduct(email, accessToken);
-            await store.markProductReadyByEmail(email, '', null);
 
             runtimeLog.push({
                 jobKey: runtimeJobKey,
@@ -1278,4 +1284,47 @@ async function startCodexRegistration(progressCallback, options = {}) {
     throw new Error('Codex 注册任务失败');
 }
 
-module.exports = { startProductCreation, startCodexRegistration };
+async function startCodexAccessToken(progressCallback, options = {}) {
+    const runtimeJobKey = String(options.jobKey || `codex-token-${Date.now()}`);
+
+    runtimeLog.push({
+        jobKey: runtimeJobKey,
+        level: 'product',
+        source: 'codex',
+        text: '🎬 [Codex Access Token] 开始一键获取'
+    });
+
+    const regResult = await runRegistrationProcess((payload) => {
+        const progress = Math.max(1, Math.min(95, Math.round(Number(payload.progress) || 5)));
+        progressCallback({
+            ...payload,
+            progress,
+            message: payload.message || '正在注册并获取 Access Token...'
+        });
+    }, runtimeJobKey);
+
+    const { email, accessToken } = regResult || {};
+    if (!email || !accessToken) {
+        throw new Error('注册成功但未返回有效 Access Token');
+    }
+
+    await store.upsertReadySessionProduct(email, accessToken);
+
+    runtimeLog.push({
+        jobKey: runtimeJobKey,
+        level: 'success',
+        source: 'codex',
+        text: `✅ [Codex Access Token] ${email} 已获取并入库`
+    });
+
+    progressCallback({
+        progress: 100,
+        message: `Access Token 已获取: ${email}`,
+        email,
+        accessToken
+    });
+
+    return { success: true, email, accessToken };
+}
+
+module.exports = { startProductCreation, startCodexRegistration, startCodexAccessToken };

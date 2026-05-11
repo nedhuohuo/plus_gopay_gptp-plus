@@ -3,7 +3,7 @@ const stealth = require('puppeteer-extra-plugin-stealth')();
 const axios = require('axios');
 const fs = require('fs');
 const path = require('path');
-const { getImapAuthHeaders } = require('./imap-auth');
+const { getImapAuthHeaders, formatHttpErrorDetails, getImapAdminUrl } = require('./imap-auth');
 const { fetchLatestOpenAiOtpOnce } = require('./pool-email-imap');
 const inboxEmail = require('./inbox-email');
 
@@ -108,7 +108,7 @@ function normalizeCloudEmail(email) {
 async function getLatestCode(email, maxRetries = 24, excludeCode = '', options = {}) {
     const normalizedEmail = normalizeCloudEmail(email);
     console.log(`📨 [IMAP] 正在为 ${normalizedEmail} 获取验证码...`);
-    const url = 'https://imap.chiyiyi.cloud/api/admin/all-messages?limit=15';
+    const url = getImapAdminUrl('/api/admin/all-messages?limit=15');
     const onNoNewCodeFor30Seconds = typeof options.onNoNewCodeFor30Seconds === 'function'
         ? options.onNoNewCodeFor30Seconds
         : null;
@@ -192,10 +192,18 @@ async function getLatestCode(email, maxRetries = 24, excludeCode = '', options =
                         console.log('📨 [IMAP] 刷新 Token 后邮件列表为空，继续轮询...');
                     }
                 } catch (refreshErr) {
-                    console.error(`📨 [IMAP] Token 刷新后轮询仍失败: ${refreshErr.message}`);
+                    const detail = formatHttpErrorDetails(refreshErr);
+                    console.error(`📨 [IMAP] Token 刷新后轮询仍失败: ${detail}`);
+                    if (refreshErr?.code === 'IMAP_CONFIG_MISSING') {
+                        throw refreshErr;
+                    }
                 }
             } else {
-                console.error(`📨 [IMAP] 本次轮询失败: ${err.message}`);
+                const detail = formatHttpErrorDetails(err);
+                console.error(`📨 [IMAP] 本次轮询失败: ${detail}`);
+                if (err?.code === 'IMAP_CONFIG_MISSING') {
+                    throw err;
+                }
             }
         }
 

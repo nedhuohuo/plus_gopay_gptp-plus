@@ -1523,6 +1523,22 @@ async function upsertPendingProduct(email, accessToken = null) {
     );
 }
 
+async function upsertReadySessionProduct(email, accessToken) {
+    const normalizedEmail = String(email || '').trim().toLowerCase();
+    const token = String(accessToken || '').trim();
+    if (!normalizedEmail || !token) return;
+
+    await runExecute(
+        `INSERT INTO product_assets (email, token, file_path, status, shipped)
+         VALUES (?, ?, '', '正常', 0)
+         ON DUPLICATE KEY UPDATE
+             token = VALUES(token),
+             file_path = CASE WHEN file_path IS NULL THEN VALUES(file_path) ELSE file_path END,
+             status = '正常'`,
+        [normalizedEmail, token]
+    );
+}
+
 // 协议提取成功后调用：补 file_path / imap_key，并把状态翻成 '正常'，使其可被 CDK 兑换
 async function markProductReadyByEmail(email, filePath = '', imapKey = null) {
     if (!email) return;
@@ -1762,6 +1778,7 @@ module.exports = {
     listProducts,
     addProduct,
     upsertPendingProduct,
+    upsertReadySessionProduct,
     markProductReadyByEmail,
     updateProductImapKeyByEmail,
     updateProductClaimedCdkByEmail,

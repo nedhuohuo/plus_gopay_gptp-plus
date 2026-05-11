@@ -11,13 +11,13 @@ const axios = require('axios');
 const store = require('./mysql-store');
 const { listRecentEmailsForAdmin } = require('./pool-email-imap');
 const runtimeLog = require('./runtime-log');
-const { initializeImapAuth, getImapAuthHeaders } = require('./imap-auth');
+const { initializeImapAuth, getImapAuthHeaders, getImapAdminUrl } = require('./imap-auth');
 const {
     validateAccessToken,
     buildSub2apiSessionAccountEntry,
     buildCpaPayloadFromSession
 } = require('./token-validation');
-const { startProductCreation, startCodexRegistration } = require('./product_activator');
+const { startProductCreation, startCodexRegistration, startCodexAccessToken } = require('./product_activator');
 
 const app = express();
 const PORT = Number(process.env.PORT || 3000);
@@ -27,7 +27,7 @@ const PROCESS_IDLE_TIMEOUT_MS = 60 * 1000;
 const MAX_PROCESS_ATTEMPTS = 10;
 const WS_HEARTBEAT_PING_TYPE = 'ping';
 const WS_HEARTBEAT_PONG_TYPE = 'pong';
-const ACCESS_DEACTIVATED_MESSAGES_URL = 'https://imap.chiyiyi.cloud/api/admin/access-deactivated-messages';
+const ACCESS_DEACTIVATED_MESSAGES_URL = getImapAdminUrl('/api/admin/access-deactivated-messages');
 const ACCESS_DEACTIVATED_SYNC_KEY = 'access_deactivated_messages_last_since';
 const ACCESS_DEACTIVATED_SYNC_COOLDOWN_MS = 30 * 1000;
 const ADMIN_TOKEN_SECRET = process.env.ADMIN_TOKEN_SECRET || crypto
@@ -756,6 +756,12 @@ async function startAdminCodexRegistrationTask(count, workerCount) {
     let failedCount = 0;
     let nextIndex = 1;
     let lastProgress = 1;
+    let aborted = false;
+
+    registerAdminGenerationStop(task.jobKey, () => {
+        aborted = true;
+        logTask(task.jobKey, '管理员请求停止：Codex 批次不再开始新的注册条次（当前条次会跑完当前步骤后退出）', 'warn');
+    });
 
     const buildSummary = () => JSON.stringify({
         kind: 'codex_registration',
@@ -763,7 +769,8 @@ async function startAdminCodexRegistrationTask(count, workerCount) {
         completedCount: completed,
         successCount,
         failedCount,
-        workerCount: workers
+        workerCount: workers,
+        aborted
     });
 
     const computeBatchProgress = () => {
@@ -799,6 +806,9 @@ async function startAdminCodexRegistrationTask(count, workerCount) {
     (async () => {
         const worker = async () => {
             while (true) {
+                if (aborted) {
+                    return;
+                }
                 const currentIndex = nextIndex;
                 if (currentIndex > targetCount) {
                     return;
@@ -837,9 +847,11 @@ async function startAdminCodexRegistrationTask(count, workerCount) {
         try {
             await Promise.all(Array.from({ length: workers }, () => worker()));
 
-            const finalStatus = failedCount === targetCount ? 'failed' : 'success';
+            const finalStatus = aborted ? 'failed' : (failedCount === targetCount ? 'failed' : 'success');
             const finalMessage =
-                finalStatus === 'success'
+                aborted
+                    ? `Codex 注册已停止：成功 ${successCount}，失败 ${failedCount}`
+                    : finalStatus === 'success'
                     ? `Codex 注册完成：成功 ${successCount}，失败 ${failedCount}`
                     : `Codex 注册结束：成功 ${successCount}，失败 ${failedCount}`;
 
@@ -873,6 +885,8 @@ async function startAdminCodexRegistrationTask(count, workerCount) {
                 status: 'failed',
                 message: finalMessage
             });
+        } finally {
+            unregisterAdminGenerationStop(task.jobKey);
         }
     })();
 
@@ -2242,6 +2256,44 @@ app.post('/api/admin/codex/register', authenticateAdmin, async (req, res) => {
     } catch (error) {
         console.error('[Codex] 批量注册启动失败:', error);
         return res.status(500).json({ success: false, message: error.message });
+    }
+});
+
+app.post('/api/admin/codex/access-token', authenticateAdmin, async (_req, res) => {
+    const jobKey = `CODEX-TOKEN-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+
+    try {
+        await ensureStoreReady();
+        const maintenanceModeState = await store.getMaintenanceModeState();
+        if (maintenanceModeState.enabled) {
+            return res.status(503).json({ success: false, message: '系统维护中，请稍后再试' });
+        }
+
+        const result = await startCodexAccessToken((payload) => {
+            const progress = Math.max(0, Math.min(100, Math.round(Number(payload.progress) || 0)));
+            const message = String(payload.message || '正在获取 Access Token...');
+            runtimeLog.push({
+                jobKey,
+                level: progress >= 100 ? 'success' : 'task',
+                source: 'codex',
+                text: `🎟️ [一键 Access Token] ${message}`
+            });
+        }, { jobKey });
+
+        return res.json({
+            success: true,
+            email: result.email,
+            accessToken: result.accessToken,
+            jobKey,
+            message: 'Access Token 已获取并写入成品号池'
+        });
+    } catch (error) {
+        console.error('[Codex] 一键获取 Access Token 失败:', error);
+        return res.status(500).json({
+            success: false,
+            jobKey,
+            message: error.message || '一键获取 Access Token 失败'
+        });
     }
 });
 

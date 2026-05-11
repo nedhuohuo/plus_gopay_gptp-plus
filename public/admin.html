@@ -2326,7 +2326,25 @@ http://USER-session-{session}:PASS@your-proxy.example.com:1000"></textarea>
                             <i data-lucide="terminal"></i>
                             Codex 批量注册
                         </button>
+                        <button class="btn btn-success" onclick="getCodexAccessToken(this)">
+                            <i data-lucide="key-round"></i>
+                            一键获取 Token
+                        </button>
                     </div>
+                </div>
+
+                <div id="codex_token_result" class="panel" style="display: none; margin-bottom: 24px; background: rgba(16, 185, 129, 0.06); border: 1px solid rgba(16, 185, 129, 0.18);">
+                    <div style="display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 12px; flex-wrap: wrap;">
+                        <div>
+                            <div style="font-size: 13px; color: var(--text-dim); margin-bottom: 4px;">Access Token</div>
+                            <code id="codex_token_email" style="color: var(--success); word-break: break-all;"></code>
+                        </div>
+                        <button type="button" class="btn btn-primary" onclick="copyCodexAccessToken()">
+                            <i data-lucide="copy"></i>
+                            复制 Token
+                        </button>
+                    </div>
+                    <textarea id="codex_token_value" class="asset-input" readonly spellcheck="false" style="width: 100%; min-height: 112px; resize: vertical; font-family: monospace; line-height: 1.5;"></textarea>
                 </div>
                 
                 <div id="product_gen_progress_container" class="panel" style="display: none; margin-bottom: 24px; background: rgba(255, 255, 255, 0.02); border: 1px dashed rgba(255, 255, 255, 0.1);">
@@ -4599,6 +4617,61 @@ http://USER-session-{session}:PASS@your-proxy.example.com:1000"></textarea>
                 failMessage: 'Codex 批量注册启动失败',
                 runningText: `Codex 批量注册已启动，并发 ${workerCount}`
             });
+        }
+
+        async function getCodexAccessToken(btn) {
+            if (btn.disabled) return;
+
+            const originalContent = btn.innerHTML;
+            const resultBox = document.getElementById('codex_token_result');
+            const emailEl = document.getElementById('codex_token_email');
+            const tokenEl = document.getElementById('codex_token_value');
+
+            btn.disabled = true;
+            btn.innerHTML = '<i data-lucide="loader" class="animate-spin"></i> 获取中...';
+            lucide.createIcons();
+            resultBox.style.display = 'none';
+            emailEl.textContent = '';
+            tokenEl.value = '';
+
+            try {
+                const res = await authFetch('/api/admin/codex/access-token', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({})
+                });
+                const data = await res.json();
+                if (!res.ok || !data.success || !data.accessToken) {
+                    throw new Error(data.message || '一键获取 Access Token 失败');
+                }
+
+                emailEl.textContent = data.email || '';
+                tokenEl.value = data.accessToken;
+                resultBox.style.display = 'block';
+                showMessage(data.message || 'Access Token 已获取', 'success');
+                await loadData();
+            } catch (error) {
+                showMessage(error.message || '一键获取 Access Token 失败', 'error');
+            } finally {
+                btn.disabled = false;
+                btn.innerHTML = originalContent;
+                lucide.createIcons();
+            }
+        }
+
+        async function copyCodexAccessToken() {
+            const token = String(document.getElementById('codex_token_value')?.value || '').trim();
+            if (!token) {
+                showMessage('当前没有可复制的 Access Token', 'warning');
+                return;
+            }
+
+            try {
+                await copyText(token);
+                showMessage('Access Token 已复制', 'success');
+            } catch (_) {
+                showMessage('复制失败，请手动复制', 'error');
+            }
         }
 
         async function resumePendingProducts(btn) {

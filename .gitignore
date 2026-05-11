@@ -36,7 +36,11 @@ Thumbs.db
 # Local DB dumps & exports
 *.sql.gz
 *.sqlite
+*.sqlite-shm
+*.sqlite-wal
 *.db
+*.db-shm
+*.db-wal
 
 # Sister project (kept as a separate repo)
 plus_gopay/

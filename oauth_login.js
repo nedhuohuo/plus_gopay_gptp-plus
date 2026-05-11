@@ -4,7 +4,7 @@ const axios = require('axios');
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
-const { getImapAuthHeaders } = require('./imap-auth');
+const { getImapAuthHeaders, formatHttpErrorDetails, getImapAdminUrl } = require('./imap-auth');
 const inboxEmail = require('./inbox-email');
 
 // 使用 stealth 插件
@@ -198,7 +198,7 @@ async function getLatestCode(email, maxRetries = 30, excludeCode = '', options =
     }
 
     console.log(`📨 [IMAP] 正在为 ${normalizedEmail} 获取验证码...`);
-    const url = 'https://imap.chiyiyi.cloud/api/admin/all-messages?limit=15';
+    const url = getImapAdminUrl('/api/admin/all-messages?limit=15');
     const onNoNewCodeFor30Seconds = typeof options.onNoNewCodeFor30Seconds === 'function'
         ? options.onNoNewCodeFor30Seconds
         : null;
@@ -282,10 +282,18 @@ async function getLatestCode(email, maxRetries = 30, excludeCode = '', options =
                         console.log('📨 [IMAP] 刷新 Token 后邮件列表为空，继续轮询...');
                     }
                 } catch (refreshErr) {
-                    console.warn(`📨 [IMAP] Token 刷新后轮询仍失败: ${refreshErr.message || refreshErr}`);
+                    const detail = formatHttpErrorDetails(refreshErr);
+                    console.warn(`📨 [IMAP] Token 刷新后轮询仍失败: ${detail}`);
+                    if (refreshErr?.code === 'IMAP_CONFIG_MISSING') {
+                        throw refreshErr;
+                    }
                 }
             } else {
-                console.warn(`📨 [IMAP] 本次轮询失败: ${err.message || err}`);
+                const detail = formatHttpErrorDetails(err);
+                console.warn(`📨 [IMAP] 本次轮询失败: ${detail}`);
+                if (err?.code === 'IMAP_CONFIG_MISSING') {
+                    throw err;
+                }
             }
         }
 
