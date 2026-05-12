@@ -1,6 +1,7 @@
 # plus-papay
 
-> ChatGPT Plus 自动化开通与成品管理工具（PayPal 通道）  
+> ChatGPT Plus 自动化开通与成品管理工具（PayPal 通道）
+>
 > 支持 OpenAI 账号注册、0 元 Stripe Checkout、PayPal 支付占位、OAuth 协议 token 提取、MySQL 成品出库、后台任务管理与 CDK 兑换。
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)

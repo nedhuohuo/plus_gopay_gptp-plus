@@ -6,6 +6,19 @@
 
 ---
 
+## 概览
+
+- `GET /api/health`：存活检查
+- `GET /api/health/ready`：就绪检查
+- `POST /api/admin/login`：管理员登录
+- `GET /api/admin/data`：后台总览数据
+- `POST /api/redeem-product`：成品兑换入口
+- `POST /api/run-process`：自助流程入口
+- `GET /api/cdk/query`：查询 CDK
+- `GET /api/cdk/download`：下载成品文件
+
+---
+
 ## 1. 健康检查
 
 ### 1.1 存活检查
