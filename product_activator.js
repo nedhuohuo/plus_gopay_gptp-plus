@@ -7,6 +7,20 @@ const runtimeLog = require('./runtime-log');
 const { verifyCodexCloudEligibility } = require('./codex-verify');
 const { getImapAuthHeaders, forceRefreshImapToken } = require('./imap-auth');
 
+function inferMembershipState(accessToken, fallback = 'free') {
+    try {
+        const parts = String(accessToken || '').split('.');
+        if (parts.length < 2) {
+            return String(fallback || 'free');
+        }
+        const payload = JSON.parse(Buffer.from(parts[1].replace(/-/g, '+').replace(/_/g, '/').padEnd(parts[1].length + ((4 - parts[1].length % 4) % 4), '='), 'base64').toString('utf8'));
+        const authInfo = payload['https://api.openai.com/auth'] || {};
+        return String(authInfo.chatgpt_plan_type || fallback || 'free').trim() || 'free';
+    } catch (_) {
+        return String(fallback || 'free');
+    }
+}
+
 const CONFIG = {
     MAX_ACCOUNT_RETRIES: 15,
     MAX_ACT_RETRIES_PER_ACCOUNT: 10,
@@ -859,6 +873,7 @@ async function startProductCreation(cdk, progressCallback, options = {}) {
     let topupFailureCount = 0;
     const runtimeJobKey = String(options.jobKey || '');
     const ownerKey = `prod:${cdk || 'admin'}:${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const isAborted = () => Boolean(options.isAborted && options.isAborted());
 
     runtimeLog.push({
         jobKey: runtimeJobKey,
@@ -868,6 +883,9 @@ async function startProductCreation(cdk, progressCallback, options = {}) {
     });
 
     while (accountAttempt < CONFIG.MAX_ACCOUNT_RETRIES) {
+        if (isAborted()) {
+            throw new Error('批次已停止，终止后续注册');
+        }
         accountAttempt += 1;
         progressCallback({
             progress: 5,
@@ -879,6 +897,9 @@ async function startProductCreation(cdk, progressCallback, options = {}) {
             const regResult = await runRegistrationProcess((payload) => {
                 progressCallback(payload);
             }, runtimeJobKey);
+            if (isAborted()) {
+                throw new Error('批次已停止，终止后续注册');
+            }
             const { email, accessToken } = regResult;
             // 注册阶段建立的邮箱后端凭证，要带给 oauth_login 用同一套 API 取 OAuth 验证码
             const inboxBundle = {
@@ -895,6 +916,9 @@ async function startProductCreation(cdk, progressCallback, options = {}) {
                 let runtimeAssets = null;
                 const reserveDeadline = Date.now() + 5 * 60 * 1000;
                 while (Date.now() < reserveDeadline) {
+                    if (isAborted()) {
+                        throw new Error('批次已停止，终止后续注册');
+                    }
                     runtimeAssets = await store.reserveRuntimeAssets(`${ownerKey}:${email}:${activationAttempt}`);
                     if (runtimeAssets.phone.phone && runtimeAssets.phone.phone !== '未配置' && runtimeAssets.card.number) {
                         break;
@@ -935,40 +959,43 @@ async function startProductCreation(cdk, progressCallback, options = {}) {
                 let activationResult;
                 let analysis;
                 try {
-                let activationProgress = 34;
-                let activationMessage = `正在激活账号，手机号 ${runtimeAssets.phone.phone}，银行卡尾号 ${cardLast4}...`;
-                activationResult = await runActivationChild(
-                    path.join(__dirname, 'index.js'),
-                    [],
-                    {
-                        ...process.env,
-                        CHATGPT_TOKEN: accessToken,
-                        CDK_CODE: cdk,
-                        SMS_API_KEY: runtimeAssets?.phone?.key || '',
-                        BILLING_PHONE: runtimeAssets?.phone?.phone || '',
-                        PROXY: runtimeAssets?.proxy || '',
-                        CARD_NUMBER: runtimeAssets?.card?.number || '',
-                        CARD_EXPIRY: runtimeAssets?.card?.expiry || '',
-                        CARD_CVC: runtimeAssets?.card?.cvc || '',
-                        IS_PRODUCT_FLOW: 'true'
-                    },
-                    (line) => {
-                        const parsed = getStageProgress(ACTIVATION_PROGRESS_MARKERS, line, activationProgress, activationMessage);
-                        if (parsed.progress > activationProgress || parsed.message !== activationMessage) {
-                            activationProgress = parsed.progress;
-                            activationMessage = parsed.message;
-                            progressCallback({
-                                progress: activationProgress,
-                                message: activationMessage,
-                                phone: runtimeAssets.phone.phone,
-                                cardLast4,
-                                cardExpiry
-                            });
-                        }
-                    },
-                    { runtimeJobKey }
-                );
+                    let activationProgress = 34;
+                    let activationMessage = `正在激活账号，手机号 ${runtimeAssets.phone.phone}，银行卡尾号 ${cardLast4}...`;
+                    activationResult = await runActivationChild(
+                        path.join(__dirname, 'index.js'),
+                        [],
+                        {
+                            ...process.env,
+                            CHATGPT_TOKEN: accessToken,
+                            CDK_CODE: cdk,
+                            SMS_API_KEY: runtimeAssets?.phone?.key || '',
+                            BILLING_PHONE: runtimeAssets?.phone?.phone || '',
+                            PROXY: runtimeAssets?.proxy || '',
+                            CARD_NUMBER: runtimeAssets?.card?.number || '',
+                            CARD_EXPIRY: runtimeAssets?.card?.expiry || '',
+                            CARD_CVC: runtimeAssets?.card?.cvc || '',
+                            IS_PRODUCT_FLOW: 'true'
+                        },
+                        (line) => {
+                            const parsed = getStageProgress(ACTIVATION_PROGRESS_MARKERS, line, activationProgress, activationMessage);
+                            if (parsed.progress > activationProgress || parsed.message !== activationMessage) {
+                                activationProgress = parsed.progress;
+                                activationMessage = parsed.message;
+                                progressCallback({
+                                    progress: activationProgress,
+                                    message: activationMessage,
+                                    phone: runtimeAssets.phone.phone,
+                                    cardLast4,
+                                    cardExpiry
+                                });
+                            }
+                        },
+                        { runtimeJobKey }
+                    );
                 analysis = activationResult.analysis;
+                if (isAborted()) {
+                    throw new Error('批次已停止，终止后续注册');
+                }
                 } finally {
                     // 无论成功失败都先释放资产，避免占用残留
                     await store.releaseRuntimeAssets({
@@ -986,6 +1013,13 @@ async function startProductCreation(cdk, progressCallback, options = {}) {
                         console.log(`[Product] 💾 Account ${email}: 支付成功已占位入库（status=待协议）`);
                     } catch (insertErr) {
                         console.warn(`[Product] 占位入库失败（不阻塞流程）: ${insertErr.message}`);
+                    }
+
+                    if (isAborted()) {
+                        await store.deleteProductByEmail(email).catch((err) => {
+                            console.warn(`[Product] 清理待协议占位失败: ${err.message}`);
+                        });
+                        throw new Error('批次已停止，已清理待协议占位记录');
                     }
 
                     progressCallback({
@@ -1227,6 +1261,7 @@ async function startCodexRegistration(progressCallback, options = {}) {
             const { email, accessToken } = regResult;
 
             await store.upsertReadySessionProduct(email, accessToken);
+            const membershipState = inferMembershipState(accessToken, 'free');
 
             const codexCheck = await verifyCodexCloudEligibility(accessToken).catch((error) => ({
                 ok: false,
@@ -1252,18 +1287,19 @@ async function startCodexRegistration(progressCallback, options = {}) {
                 jobKey: runtimeJobKey,
                 level: 'success',
                 source: 'codex',
-                text: `✅ [Codex 注册成功] ${email} 已入库，可直接使用`
+                text: `✅ [Codex 注册成功] ${email} 已入库，可直接使用（会员状态: ${membershipState}）`
             });
 
             progressCallback({
                 progress: 100,
                 message: `Codex 账号 ${email} 注册成功`,
                 email,
-                accessToken: accessToken ? accessToken.substring(0, 20) + '...' : ''
+                accessToken: accessToken ? accessToken.substring(0, 20) + '...' : '',
+                membershipState
             });
 
             // 单账号注册完成即返回，批量由上层 worker 控制
-            return { success: true, email, accessToken };
+            return { success: true, email, accessToken, membershipState };
 
         } catch (err) {
             const msg = String(err.message || err);
@@ -1309,22 +1345,24 @@ async function startCodexAccessToken(progressCallback, options = {}) {
     }
 
     await store.upsertReadySessionProduct(email, accessToken);
+    const membershipState = inferMembershipState(accessToken, 'free');
 
     runtimeLog.push({
         jobKey: runtimeJobKey,
         level: 'success',
         source: 'codex',
-        text: `✅ [Codex Access Token] ${email} 已获取并入库`
+        text: `✅ [Codex Access Token] ${email} 已获取并入库（会员状态: ${membershipState}）`
     });
 
     progressCallback({
         progress: 100,
         message: `Access Token 已获取: ${email}`,
         email,
-        accessToken
+        accessToken,
+        membershipState
     });
 
-    return { success: true, email, accessToken };
+    return { success: true, email, accessToken, membershipState };
 }
 
 module.exports = { startProductCreation, startCodexRegistration, startCodexAccessToken };

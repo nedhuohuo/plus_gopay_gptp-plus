@@ -1076,6 +1076,39 @@ async function getPoolEmailCredentials(id) {
     };
 }
 
+async function findPoolEmailByEmail(email) {
+    const normalizedEmail = String(email || '').trim().toLowerCase();
+    if (!normalizedEmail) {
+        return null;
+    }
+
+    const rows = await runQuery(
+        `SELECT id, email, password, client_id, refresh_token, registered, registered_at, in_use, locked_at, is_active
+         FROM pool_emails
+         WHERE LOWER(TRIM(email)) = ?
+         LIMIT 1`,
+        [normalizedEmail]
+    );
+
+    const row = rows[0];
+    if (!row) {
+        return null;
+    }
+
+    return {
+        id: row.id,
+        email: row.email,
+        password: row.password || '',
+        clientId: row.client_id || '',
+        refreshToken: row.refresh_token || '',
+        registered: Number(row.registered || 0) === 1,
+        registeredAt: row.registered_at || null,
+        inUse: Number(row.in_use || 0) === 1,
+        lockedAt: row.locked_at || null,
+        isActive: Number(row.is_active || 0) === 1
+    };
+}
+
 async function deletePoolEmail(id) {
     await runExecute(`DELETE FROM pool_emails WHERE id = ?`, [Number(id)]);
 }
@@ -1568,6 +1601,12 @@ async function updateProductClaimedCdkByEmail(email, claimedCdk) {
 
 async function deleteProduct(id) {
     await runExecute(`DELETE FROM product_assets WHERE id = ?`, [id]);
+}
+
+async function deleteProductByEmail(email) {
+    const normalizedEmail = String(email || '').trim().toLowerCase();
+    if (!normalizedEmail) return;
+    await runExecute(`DELETE FROM product_assets WHERE email = ?`, [normalizedEmail]);
 }
 
 async function updateProductStatus(id, status) {

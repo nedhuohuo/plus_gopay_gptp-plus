@@ -648,7 +648,7 @@ async function startAdminProductGenerationTask(count, options = {}) {
                                 itemProgress.set(currentIndex, Math.max(0, Math.min(99, Number(progressData.progress) || 0)));
                                 const itemMessage = progressData.message || `正在生产第 ${currentIndex}/${targetCount} 个成品号...`;
                                 await publishBatchProgress(`第 ${currentIndex}/${targetCount} 个: ${itemMessage}`);
-                            }, { jobKey: task.jobKey });
+                            }, { jobKey: task.jobKey, isAborted: () => aborted });
 
                             if (result?.success) {
                                 await store.addProduct(result.email, result.sub2apiPath || result.sub2apiFile || '', null, null, result.imapKey || null);
@@ -694,6 +694,8 @@ async function startAdminProductGenerationTask(count, options = {}) {
             const finalStatus = aborted || failedCount > 0 ? 'failed' : 'success';
             const finalMessage = finalStatus === 'success'
                 ? `成功生产 ${successCount} 个成品号`
+                : aborted
+                ? `生产已停止，已成功 ${successCount} 个${lastError ? `，最近错误：${lastError}` : ''}`
                 : `生产中止，已成功 ${successCount} 个${lastError ? `，原因：${lastError}` : ''}`;
             const finalProgress = 100;
 
@@ -1779,6 +1781,45 @@ app.get('/api/admin/pool-emails/:id/messages', authenticateAdmin, async (req, re
     }
 });
 
+app.get('/api/admin/pool-emails/lookup', authenticateAdmin, async (req, res) => {
+    try {
+        await ensureStoreReady();
+        const email = String(req.query.email || '').trim();
+        if (!email) {
+            return res.status(400).json({ success: false, message: '请输入邮箱地址' });
+        }
+
+        const item = await store.findPoolEmailByEmail(email);
+        if (!item) {
+            return res.json({ success: true, exists: false, registered: false, item: null });
+        }
+
+        const membershipState = item.registered
+            ? 'registered'
+            : (item.isActive ? 'available' : 'inactive');
+
+        return res.json({
+            success: true,
+            exists: true,
+            registered: item.registered,
+            membershipState,
+            item: {
+                id: item.id,
+                email: item.email,
+                registered: item.registered,
+                registeredAt: item.registeredAt,
+                inUse: item.inUse,
+                lockedAt: item.lockedAt,
+                isActive: item.isActive,
+                hasPassword: Boolean(item.password),
+                hasOauth: Boolean(item.refreshToken)
+            }
+        });
+    } catch (error) {
+        res.status(500).json({ success: false, message: error.message });
+    }
+});
+
 app.use('/api/admin', authenticateAdmin);
 
 app.get('/api/public/runtime', async (req, res) => {
@@ -2470,6 +2511,56 @@ app.post('/api/redeem-product', async (req, res) => {
         });
     } catch (error) {
         return res.status(500).json({ success: false, message: error.message });
+    }
+});
+
+app.post('/api/admin/register/preview', authenticateAdmin, async (req, res) => {
+    try {
+        await ensureStoreReady();
+        const email = String(req.body?.email || '').trim();
+        if (!email) {
+            return res.status(400).json({ success: false, message: '请输入邮箱地址' });
+        }
+
+        const item = await store.findPoolEmailByEmail(email);
+        if (!item) {
+            return res.json({
+                success: true,
+                exists: false,
+                canRegister: true,
+                message: '邮箱不在邮箱池中，但可以继续尝试注册'
+            });
+        }
+
+        if (item.registered) {
+            return res.status(409).json({
+                success: false,
+                exists: true,
+                canRegister: false,
+                membershipState: 'registered',
+                message: '该邮箱已注册，建议直接走会员状态校验或跳过注册'
+            });
+        }
+
+        if (!item.isActive) {
+            return res.status(409).json({
+                success: false,
+                exists: true,
+                canRegister: false,
+                membershipState: 'inactive',
+                message: '该邮箱已停用，不能继续注册'
+            });
+        }
+
+        return res.json({
+            success: true,
+            exists: true,
+            canRegister: true,
+            membershipState: 'available',
+            message: '邮箱可用于注册'
+        });
+    } catch (error) {
+        res.status(500).json({ success: false, message: error.message });
     }
 });
 
