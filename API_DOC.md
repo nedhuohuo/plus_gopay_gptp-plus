@@ -1,79 +1,76 @@
-# 前台 API 接口文档
+# API 接口文档
 
-> **Base URL**: `http://localhost:3000`（以实际部署地址为准）
+> Base URL: `http://localhost:3000`（以实际部署地址为准）
 >
-> 本文档以历史结构为主；**真实路由请以仓库根目录 `server.js` 为准**。配置请复制 `.env.example` 为 `.env`（`server.js` 使用 `dotenv` 自动加载）。
->
-> **已知文档滞后**：原 **§1 `/api/redeem*`** 在当前代码中**不存在**，请勿依赖；用户侧请使用 **§2 CDK**、**`POST /api/redeem-product`**、**`POST /api/run-process`** 等（见下文摘要）。
+> 说明：本文档以当前仓库 `server.js` 的真实路由为准。若代码和历史说明存在出入，请以代码为准。
 
 ---
 
-## 0. 健康检查（运维 / Smoke）
+## 1. 健康检查
 
-无需鉴权。
+### 1.1 存活检查
 
-| 方法 | 路径 | 说明 |
-|------|------|------|
-| GET | `/api/health` | 存活探测，不连接数据库 |
-| GET | `/api/health/ready` | 就绪探测，执行数据库 `ensureReady`；MySQL 不可用返回 **503** |
+**GET** `/api/health`
 
-本地验收：`npm start` 后执行 `npm run test:smoke`；MySQL 就绪后执行 `npm run test:smoke:ready`。
+不访问数据库，用于基础存活探测。
 
-### 0.1 管理端补充：Codex 批量注册
-
-需后台登录 **Bearer** token。
-
-| 方法 | 路径 | 说明 |
-|------|------|------|
-| POST | `/api/admin/codex/register` | Body: `{ "count": number, "workerCount": number }`，异步批次，与 WebSocket 任务进度一致 |
-
----
-
-## 目录
-
-- [0. 健康检查（运维 / Smoke）](#0-健康检查运维--smoke)
-- [1. 兑换码相关接口](#1-兑换码相关接口)（**已移除，文档保留仅供参考**）
-  - [1.1 使用兑换码](#11-使用兑换码)
-  - [1.2 查询兑换码状态](#12-查询兑换码状态)
-- [2. CDK 相关接口](#2-cdk-相关接口)
-  - [2.1 验证 CDK](#21-验证-cdk)
-  - [2.2 查询 CDK 状态](#22-查询-cdk-状态)
-  - [2.3 下载产品文件](#23-下载产品文件)
-- [3. WebSocket 实时推送](#3-websocket-实时推送)
-  - [3.1 连接方式](#31-连接方式)
-  - [3.2 订阅消息（客户端 → 服务端）](#32-订阅消息客户端--服务端)
-  - [3.3 推送消息（服务端 → 客户端）](#33-推送消息服务端--客户端)
-  - [3.4 兑换码任务推送](#34-兑换码任务推送)
-  - [3.5 CDK 任务推送](#35-cdk-任务推送)
-- [4. 错误处理](#4-错误处理)
-- [5. 前端调用示例](#5-前端调用示例)
-- [6. 业务流程图](#6-业务流程图)
-
----
-
-## 1. 兑换码相关接口
-
-> **⚠️ 当前 `server.js` 未注册以下接口。** 本节仅作历史说明，勿对接生产。
-
-### 1.1 使用兑换码（已移除）
-
-**POST** `/api/redeem` — **不存在于当前代码库**
-
-历史描述：使用兑换码发起 PayPal 充值请求。**请使用 `POST /api/redeem-product`（成品 CDK）或与 CDK 配套的自助流程。**
-
-#### 请求参数
-
-| 参数 | 类型 | 必填 | 说明 |
-|------|------|------|------|
-| `code` | string | ✅ | 兑换码 |
-| `amount` | number | ✅ | 充值金额（USD），必须为正数 |
-
-#### 请求示例
+#### 响应示例
 
 ```json
 {
-  "code": "ABC123",
-  "amount": 50
+  "ok": true,
+  "service": "plus-papay",
+  "uptimeSec": 1234,
+  "ts": "2026-05-11T00:00:00.000Z"
+}
+```
+
+---
+
+### 1.2 就绪检查
+
+**GET** `/api/health/ready`
+
+用于检查数据库是否可用，会执行 `ensureReady`。
+
+#### 成功响应
+
+```json
+{
+  "ok": true,
+  "ready": true,
+  "database": "connected",
+  "ts": "2026-05-11T00:00:00.000Z"
+}
+```
+
+#### 失败响应
+
+```json
+{
+  "ok": false,
+  "ready": false,
+  "database": "disconnected",
+  "message": "数据库不可用",
+  "ts": "2026-05-11T00:00:00.000Z"
+}
+```
+
+---
+
+## 2. 管理员接口
+
+> 这类接口通常需要后台登录后的 `Bearer` Token。
+
+### 2.1 管理员登录
+
+**POST** `/api/admin/login`
+
+#### 请求体
+
+```json
+{
+  "password": "your-admin-password"
 }
 ```
 
@@ -82,54 +79,216 @@
 ```json
 {
   "success": true,
-  "data": {
-    "approvalUrl": "https://www.paypal.com/checkoutnow?token=...",
-    "orderId": "PAYPAL_ORDER_ID"
-  }
+  "token": "BearerToken"
 }
 ```
 
-| 字段 | 类型 | 说明 |
-|------|------|------|
-| `success` | boolean | 是否成功 |
-| `data.approvalUrl` | string | PayPal 支付跳转链接 |
-| `data.orderId` | string | PayPal 订单 ID |
+---
 
-#### 失败响应
+### 2.2 管理员会话
 
-| HTTP 状态码 | 错误信息 | 说明 |
-|-------------|----------|------|
-| 400 | `请输入兑换码` | 未提供兑换码 |
-| 400 | `请输入有效的充值金额` | 金额无效或非正数 |
-| 403 | `无效兑换码` | 兑换码不存在 |
-| 403 | `该兑换码已使用` | 兑换码已被使用 |
-| 500 | `PayPal 下单失败: ...` | PayPal API 调用失败 |
+**GET** `/api/admin/session`
+
+用于检查当前会话是否需要刷新 token。
+
+#### 成功响应
+
+```json
+{
+  "success": true,
+  "refreshed": false,
+  "token": null,
+  "expiresAt": 0,
+  "issuedAt": 0,
+  "permissions": []
+}
+```
 
 ---
 
-### 1.2 查询兑换码状态（已移除）
+### 2.3 后台总览数据
 
-**GET** `/api/redeem/status` — **不存在于当前代码库**
+**GET** `/api/admin/data`
 
-等价能力请使用 **`GET /api/cdk/query?cdk=...`**（见 [§2.2](#22-查询-cdk-状态)）。
+返回后台仪表盘所需的聚合数据。
 
 ---
 
-## 2. CDK 相关接口
+### 2.4 运行日志
 
-### 2.1 验证 CDK
+**GET** `/api/admin/runtime-logs`
+
+获取运行日志。
+
+**POST** `/api/admin/runtime-logs/clear`
+
+清空运行日志。
+
+---
+
+### 2.5 代理测试
+
+**POST** `/api/admin/proxy/test`
+
+用于测试代理连通性。
+
+---
+
+### 2.6 邮箱池
+
+**GET** `/api/admin/pool-emails`
+
+获取邮箱池列表。
+
+**POST** `/api/admin/pool-emails/import`
+
+批量导入邮箱池。
+
+#### 请求体
+
+```json
+{
+  "text": "email@example.com,password,clientId,refreshToken"
+}
+```
+
+**DELETE** `/api/admin/pool-emails/:id`
+
+删除邮箱池记录。
+
+**GET** `/api/admin/pool-emails/:id/messages`
+
+拉取某个邮箱的邮件内容。
+
+**GET** `/api/admin/pool-emails/lookup?email=xxx@example.com`
+
+按邮箱查询状态：是否存在、是否已注册、是否可用。
+
+---
+
+### 2.7 邮箱注册预检
+
+**POST** `/api/admin/register/preview`
+
+在开始注册前预判该邮箱是否已注册、是否可继续使用。
+
+#### 请求体
+
+```json
+{
+  "email": "xxx@example.com"
+}
+```
+
+#### 可能响应
+
+- `200`：邮箱可继续注册
+- `409`：邮箱已注册或已停用
+
+---
+
+### 2.8 Codex 批量注册
+
+**POST** `/api/admin/codex/register`
+
+后台异步批量注册 Codex 账号。
+
+#### 请求体
+
+```json
+{
+  "count": 10,
+  "workerCount": 2
+}
+```
+
+---
+
+### 2.9 Codex 一键 Access Token
+
+**POST** `/api/admin/codex/access-token`
+
+用于批量或单次获取 Codex Access Token。
+
+---
+
+### 2.10 商品管理
+
+**GET** `/api/admin/products`
+
+查询成品列表。
+
+**DELETE** `/api/admin/products/:id`
+
+删除成品记录。
+
+**PUT** `/api/admin/products/:id/status`
+
+修改成品状态。
+
+**POST** `/api/admin/products/generate`
+
+后台批量生成成品。
+
+**POST** `/api/admin/products/resume`
+
+恢复中断的批次任务。
+
+**POST** `/api/admin/products/export`
+
+导出成品文件。
+
+**GET** `/api/admin/products/:id/export`
+
+下载单个成品文件。
+
+---
+
+### 2.11 CDK 管理
+
+**GET** `/api/admin/cdks`
+
+查询 CDK 列表。
+
+**POST** `/api/admin/cdks/generate`
+
+批量生成 CDK。
+
+**POST** `/api/admin/cdks/import`
+
+批量导入 CDK。
+
+**POST** `/api/admin/cdks/:cdk/ship`
+
+标记 CDK 已出货。
+
+**DELETE** `/api/admin/cdks/:cdk`
+
+删除 CDK。
+
+---
+
+### 2.12 系统配置
+
+**POST** `/api/admin/config`
+
+修改系统配置。
+
+**POST** `/api/admin/change-password`
+
+修改管理员密码。
+
+---
+
+## 3. 前台与兑换接口
+
+### 3.1 验证 CDK
 
 **POST** `/api/verify-cdk`
 
-验证 CDK 是否有效且未使用。
+验证 CDK 是否有效。
 
-#### 请求参数
-
-| 参数 | 类型 | 必填 | 说明 |
-|------|------|------|------|
-| `cdk` | string | ✅ | CDK 激活码 |
-
-#### 请求示例
+#### 请求体
 
 ```json
 {
@@ -137,681 +296,88 @@
 }
 ```
 
-#### 成功响应
+---
+
+### 3.2 查询 CDK
+
+**GET** `/api/cdk/query?cdk=XXX`
+
+查询 CDK 当前状态与关联信息。
+
+---
+
+### 3.3 下载 CDK 成品
+
+**GET** `/api/cdk/download?cdk=XXX&kind=sub2api|cpa`
+
+下载对应成品文件。
+
+---
+
+### 3.4 成品兑换
+
+**POST** `/api/redeem-product`
+
+输入成品 CDK 后触发完整注册 / 支付 / 协议提取流程。
+
+#### 请求体
 
 ```json
 {
-  "success": true,
-  "data": {
-    "type": "自助"
-  }
+  "cdk": "CDK-XXXXX"
 }
-```
-
-| 字段 | 类型 | 说明 |
-|------|------|------|
-| `data.type` | string | CDK 类型：`自助` / `成品` |
-
-#### 失败响应
-
-| HTTP 状态码 | 错误信息 | 说明 |
-|-------------|----------|------|
-| 400 | `请输入 CDK` | 未提供 CDK |
-| 403 | `该 CDK 已使用` | CDK 已被使用 |
-| 403 | `无效 CDK` | CDK 不存在 |
-
----
-
-### 2.2 查询 CDK 状态
-
-**GET** `/api/cdk/query?cdk=xxx`
-
-查询 CDK 的使用状态和产品信息。
-
-#### 请求参数
-
-| 参数 | 类型 | 必填 | 说明 |
-|------|------|------|------|
-| `cdk` | string (query) | ✅ | CDK 激活码 |
-
-#### 成功响应
-
-```json
-{
-  "success": true,
-  "data": {
-    "status": "已使用",
-    "type": "成品",
-    "createdAt": "2025-01-15 10:00:00",
-    "usedAt": "2025-01-15 12:00:00",
-    "imapKey": "imap_key_string",
-    "downloadAvailable": true,
-    "downloadFileName": "credentials_sub2api.json",
-    "sub2apiAvailable": true,
-    "sub2apiFileName": "credentials_sub2api.json",
-    "cpaAvailable": true,
-    "cpaFileName": "credentials_cpa.json"
-  }
-}
-```
-
-| 字段 | 类型 | 说明 |
-|------|------|------|
-| `data.status` | string | 状态：`未使用` / `已使用` |
-| `data.type` | string | CDK 类型：`自助` / `成品` |
-| `data.createdAt` | string | 创建时间 |
-| `data.usedAt` | string \| null | 使用时间 |
-| `data.imapKey` | string \| null | IMAP 密钥（成品类型） |
-| `data.downloadAvailable` | boolean | 是否可下载（旧字段，等同 sub2apiAvailable） |
-| `data.downloadFileName` | string \| null | 下载文件名（旧字段，等同 sub2apiFileName） |
-| `data.sub2apiAvailable` | boolean | Sub2API 凭证是否可下载 |
-| `data.sub2apiFileName` | string \| null | Sub2API 凭证文件名 |
-| `data.cpaAvailable` | boolean | CPA 凭证是否可下载 |
-| `data.cpaFileName` | string \| null | CPA 凭证文件名 |
-
-#### 失败响应
-
-| HTTP 状态码 | 错误信息 | 说明 |
-|-------------|----------|------|
-| 400 | `请输入查询激活码` | 未提供 CDK |
-| 404 | `未找到该激活码记录` | CDK 不存在 |
-
----
-
-### 2.3 下载产品文件
-
-**GET** `/api/cdk/download?cdk=xxx&kind=sub2api`
-
-下载已使用的「成品」类型 CDK 对应的凭证文件。
-
-#### 请求参数
-
-| 参数 | 类型 | 必填 | 说明 |
-|------|------|------|------|
-| `cdk` | string (query) | ✅ | CDK 激活码 |
-| `kind` | string (query) | ❌ | 下载类型：`sub2api`（默认）/ `cpa` |
-
-#### 成功响应
-
-直接返回 JSON 文件下载（`Content-Disposition: attachment`）。
-
-#### 失败响应
-
-| HTTP 状态码 | 错误信息 | 说明 |
-|-------------|----------|------|
-| 400 | `Missing cdk` | 未提供 CDK |
-| 400 | `Invalid download kind` | kind 参数无效 |
-| 403 | `CDK not eligible for download` | CDK 无效/非成品类型/未使用 |
-| 404 | `Credential file not found` | 凭证记录不存在 |
-| 404 | `Credential file missing` | 凭证文件不在磁盘上 |
-
----
-
-## 3. WebSocket 实时推送
-
-服务端通过 WebSocket 提供任务状态的实时推送，前端可以在发起兑换/CDK 操作后订阅对应任务，实时获取处理进度。
-
-### 3.1 连接方式
-
-- **URL**: `ws://localhost:3000`（与 HTTP 服务同端口，自动升级为 WebSocket）
-- **协议**: 原生 WebSocket（`ws` 库实现）
-- **无需认证**: 直接连接即可
-
-```javascript
-const ws = new WebSocket('ws://localhost:3000');
 ```
 
 ---
 
-### 3.2 订阅消息（客户端 → 服务端）
+### 3.5 自助流程
 
-连接成功后，客户端发送 JSON 消息订阅某个任务的状态更新：
+**POST** `/api/run-process`
 
-```json
-{
-  "type": "subscribe",
-  "jobKey": "redeem_ABC123"
-}
-```
+自助激活流程入口，通常用于带 token 的激活操作。
 
-| 字段 | 类型 | 必填 | 说明 |
-|------|------|------|------|
-| `type` | string | ✅ | 固定为 `"subscribe"` |
-| `jobKey` | string | ✅ | 任务标识，格式见下表 |
-
-#### jobKey 格式
-
-| 类型 | 格式 | 示例 | 说明 |
-|------|------|------|------|
-| 兑换码 | `redeem_{code}` | `redeem_ABC123` | 订阅兑换码充值任务 |
-| CDK | `cdk_{code}` | `cdk_CDK-XXXXX` | 订阅 CDK 激活任务 |
-
-> **说明**：
-> - 订阅后服务端会立即推送一次当前快照（snapshot），包含任务的最新状态。
-> - 同一连接可切换订阅不同 jobKey，切换时自动取消上一个订阅。
-> - 连接断开时自动取消订阅。
-
----
-
-### 3.3 推送消息（服务端 → 客户端）
-
-所有服务端推送消息均遵循统一格式：
+#### 请求体
 
 ```json
 {
-  "type": "task_update",
-  "jobKey": "redeem_ABC123",
-  "data": {
-    "status": "pending",
-    "code": "ABC123",
-    "message": "描述信息",
-    // ... 其他字段
-  }
+  "token": "access-token",
+  "cdk": "SELF-XXXXX"
 }
-```
-
-| 字段 | 类型 | 说明 |
-|------|------|------|
-| `type` | string | 固定为 `"task_update"` |
-| `jobKey` | string | 对应的任务标识 |
-| `data` | object | 任务状态数据，字段因任务类型而异 |
-| `data.status` | string | 任务状态（见下方各类型详细说明） |
-| `data.code` | string | 兑换码或 CDK 码 |
-| `data.message` | string | 人类可读的状态描述 |
-
----
-
-### 3.4 兑换码任务推送
-
-#### 状态流转
-
-```
-pending → completed
-pending → failed
-```
-
-#### 各状态推送字段
-
-**① `pending` — PayPal 订单已创建，等待支付**
-
-```json
-{
-  "type": "task_update",
-  "jobKey": "redeem_ABC123",
-  "data": {
-    "status": "pending",
-    "code": "ABC123",
-    "amount": 50,
-    "paypal_order_id": "PAYPAL_ORDER_ID",
-    "approval_url": "https://www.paypal.com/checkoutnow?token=...",
-    "message": "PayPal 订单已创建，等待支付..."
-  }
-}
-```
-
-| 字段 | 类型 | 说明 |
-|------|------|------|
-| `data.status` | string | `"pending"` |
-| `data.code` | string | 兑换码 |
-| `data.amount` | number | 充值金额（USD） |
-| `data.paypal_order_id` | string | PayPal 订单号 |
-| `data.approval_url` | string | PayPal 支付链接 |
-| `data.message` | string | `"PayPal 订单已创建，等待支付..."` |
-
-**② `completed` — 支付成功，充值完成**
-
-```json
-{
-  "type": "task_update",
-  "jobKey": "redeem_ABC123",
-  "data": {
-    "status": "completed",
-    "code": "ABC123",
-    "amount": 50,
-    "paypal_email": "user@example.com",
-    "paypal_order_id": "PAYPAL_ORDER_ID",
-    "message": "支付成功，充值已完成！"
-  }
-}
-```
-
-| 字段 | 类型 | 说明 |
-|------|------|------|
-| `data.status` | string | `"completed"` |
-| `data.code` | string | 兑换码 |
-| `data.amount` | number | 实际充值金额 |
-| `data.paypal_email` | string | 付款人 PayPal 邮箱 |
-| `data.paypal_order_id` | string | PayPal 订单号 |
-| `data.message` | string | `"支付成功，充值已完成！"` |
-
-**③ `failed` — 处理失败**
-
-```json
-{
-  "type": "task_update",
-  "jobKey": "redeem_ABC123",
-  "data": {
-    "status": "failed",
-    "code": "ABC123",
-    "message": "PayPal 下单失败: 具体错误信息"
-  }
-}
-```
-
-| 字段 | 类型 | 说明 |
-|------|------|------|
-| `data.status` | string | `"failed"` |
-| `data.code` | string | 兑换码 |
-| `data.message` | string | 错误描述 |
-
-#### 快照推送（订阅时立即返回）
-
-订阅后服务端从数据库查询当前状态，推送完整快照：
-
-```json
-{
-  "type": "task_update",
-  "jobKey": "redeem_ABC123",
-  "data": {
-    "status": "completed",
-    "code": "ABC123",
-    "amount": 50,
-    "paypal_email": "user@example.com",
-    "paypal_order_id": "PAYPAL_ORDER_ID",
-    "created_at": "2025-01-15T06:30:00.000Z",
-    "used_at": "2025-01-15T07:00:00.000Z",
-    "captured_at": "2025-01-15T07:00:05.000Z",
-    "message": "充值已完成"
-  }
-}
-```
-
-| 额外字段 | 类型 | 说明 |
-|----------|------|------|
-| `data.created_at` | string \| null | 兑换码创建时间 |
-| `data.used_at` | string \| null | 使用时间 |
-| `data.captured_at` | string \| null | PayPal 扣款确认时间 |
-
----
-
-### 3.5 CDK 任务推送
-
-#### 状态流转
-
-```
-processing → completed
-processing → failed
-```
-
-#### 各状态推送字段
-
-**① `processing` — CDK 正在处理中**
-
-```json
-{
-  "type": "task_update",
-  "jobKey": "cdk_CDK-XXXXX",
-  "data": {
-    "status": "processing",
-    "code": "CDK-XXXXX",
-    "cdkType": "自助",
-    "message": "正在处理 CDK..."
-  }
-}
-```
-
-| 字段 | 类型 | 说明 |
-|------|------|------|
-| `data.status` | string | `"processing"` |
-| `data.code` | string | CDK 码 |
-| `data.cdkType` | string | CDK 类型：`自助` / `成品` |
-| `data.message` | string | `"正在处理 CDK..."` |
-
-**② `completed`（自助类型）— 产品分配成功**
-
-```json
-{
-  "type": "task_update",
-  "jobKey": "cdk_CDK-XXXXX",
-  "data": {
-    "status": "completed",
-    "code": "CDK-XXXXX",
-    "cdkType": "自助",
-    "message": "自助产品分配成功"
-  }
-}
-```
-
-**③ `completed`（成品类型）— 成品领取成功**
-
-```json
-{
-  "type": "task_update",
-  "jobKey": "cdk_CDK-XXXXX",
-  "data": {
-    "status": "completed",
-    "code": "CDK-XXXXX",
-    "cdkType": "成品",
-    "imapKey": "imap_key_string",
-    "sub2apiAvailable": true,
-    "sub2apiFileName": "credentials_sub2api.json",
-    "cpaAvailable": true,
-    "cpaFileName": "credentials_cpa.json",
-    "message": "成品领取成功"
-  }
-}
-```
-
-| 字段 | 类型 | 说明 |
-|------|------|------|
-| `data.status` | string | `"completed"` |
-| `data.code` | string | CDK 码 |
-| `data.cdkType` | string | `"成品"` |
-| `data.imapKey` | string \| null | IMAP 密钥 |
-| `data.sub2apiAvailable` | boolean | Sub2API 凭证是否可下载 |
-| `data.sub2apiFileName` | string \| null | Sub2API 凭证文件名 |
-| `data.cpaAvailable` | boolean | CPA 凭证是否可下载 |
-| `data.cpaFileName` | string \| null | CPA 凭证文件名 |
-| `data.message` | string | `"成品领取成功"` |
-
-**④ `failed` — 处理失败**
-
-```json
-{
-  "type": "task_update",
-  "jobKey": "cdk_CDK-XXXXX",
-  "data": {
-    "status": "failed",
-    "code": "CDK-XXXXX",
-    "message": "库存不足，请联系客服"
-  }
-}
-```
-
-| 字段 | 类型 | 说明 |
-|------|------|------|
-| `data.status` | string | `"failed"` |
-| `data.code` | string | CDK 码 |
-| `data.message` | string | 错误描述（如 `"库存不足，请联系客服"` / `"CDK 处理失败: ..."`） |
-
-#### 快照推送（订阅时立即返回）
-
-```json
-{
-  "type": "task_update",
-  "jobKey": "cdk_CDK-XXXXX",
-  "data": {
-    "status": "completed",
-    "code": "CDK-XXXXX",
-    "cdkType": "成品",
-    "created_at": "2025-01-15T02:00:00.000Z",
-    "used_at": "2025-01-15T04:00:00.000Z",
-    "imapKey": "imap_key_string",
-    "sub2apiAvailable": true,
-    "sub2apiFileName": "credentials_sub2api.json",
-    "cpaAvailable": true,
-    "cpaFileName": "credentials_cpa.json",
-    "message": "CDK 已使用"
-  }
-}
-```
-
-| 额外字段 | 类型 | 说明 |
-|----------|------|------|
-| `data.created_at` | string \| null | CDK 创建时间 |
-| `data.used_at` | string \| null | CDK 使用时间 |
-
----
-
-## 4. 错误处理
-
-所有 HTTP 接口的错误响应均遵循统一格式：
-
-```json
-{
-  "success": false,
-  "message": "错误描述"
-}
-```
-
-| 字段 | 类型 | 说明 |
-|------|------|------|
-| `success` | boolean | 固定为 `false` |
-| `message` | string | 错误原因描述 |
-
-> **注意**：下载接口 (`/api/cdk/download`) 的错误响应为纯文本，非 JSON 格式。
-
----
-
-## 5. 前端调用示例
-
-### HTTP 接口 — JavaScript (Fetch API)
-
-```javascript
-// 1. 使用兑换码
-async function redeemCode(code, amount) {
-  const res = await fetch('/api/redeem', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ code, amount })
-  });
-  const data = await res.json();
-  if (data.success) {
-    window.location.href = data.data.approvalUrl; // 跳转 PayPal 支付
-  } else {
-    alert(data.message);
-  }
-}
-
-// 2. 查询兑换码状态
-async function checkRedeemStatus(code) {
-  const res = await fetch(`/api/redeem/status?code=${encodeURIComponent(code)}`);
-  return await res.json();
-}
-
-// 3. 验证 CDK
-async function verifyCDK(cdk) {
-  const res = await fetch('/api/verify-cdk', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ cdk })
-  });
-  return await res.json();
-}
-
-// 4. 查询 CDK 状态
-async function queryCDK(cdk) {
-  const res = await fetch(`/api/cdk/query?cdk=${encodeURIComponent(cdk)}`);
-  return await res.json();
-}
-
-// 5. 下载产品文件
-function downloadProduct(cdk, kind = 'sub2api') {
-  window.open(`/api/cdk/download?cdk=${encodeURIComponent(cdk)}&kind=${kind}`);
-}
-```
-
-### HTTP 接口 — cURL
-
-```bash
-# 使用兑换码
-curl -X POST http://localhost:3000/api/redeem \
-  -H "Content-Type: application/json" \
-  -d '{"code":"ABC123","amount":50}'
-
-# 查询兑换码状态
-curl "http://localhost:3000/api/redeem/status?code=ABC123"
-
-# 验证 CDK
-curl -X POST http://localhost:3000/api/verify-cdk \
-  -H "Content-Type: application/json" \
-  -d '{"cdk":"CDK-XXXXX"}'
-
-# 查询 CDK 状态
-curl "http://localhost:3000/api/cdk/query?cdk=CDK-XXXXX"
-
-# 下载产品文件（Sub2API）
-curl -O "http://localhost:3000/api/cdk/download?cdk=CDK-XXXXX&kind=sub2api"
-
-# 下载产品文件（CPA）
-curl -O "http://localhost:3000/api/cdk/download?cdk=CDK-XXXXX&kind=cpa"
-```
-
-### WebSocket — JavaScript
-
-```javascript
-// 1. 订阅兑换码任务状态
-function watchRedeemTask(code, onUpdate) {
-  const ws = new WebSocket(`ws://${location.host}`);
-
-  ws.onopen = () => {
-    ws.send(JSON.stringify({
-      type: 'subscribe',
-      jobKey: `redeem_${code}`
-    }));
-  };
-
-  ws.onmessage = (event) => {
-    const msg = JSON.parse(event.data);
-    if (msg.type === 'task_update') {
-      onUpdate(msg.data);
-      // 终态时可关闭连接
-      if (msg.data.status === 'completed' || msg.data.status === 'failed') {
-        ws.close();
-      }
-    }
-  };
-
-  ws.onerror = (err) => console.error('WebSocket error:', err);
-  ws.onclose = () => console.log('WebSocket closed');
-
-  return ws;
-}
-
-// 2. 订阅 CDK 任务状态
-function watchCDKTask(cdk, onUpdate) {
-  const ws = new WebSocket(`ws://${location.host}`);
-
-  ws.onopen = () => {
-    ws.send(JSON.stringify({
-      type: 'subscribe',
-      jobKey: `cdk_${cdk}`
-    }));
-  };
-
-  ws.onmessage = (event) => {
-    const msg = JSON.parse(event.data);
-    if (msg.type === 'task_update') {
-      onUpdate(msg.data);
-      if (msg.data.status === 'completed' || msg.data.status === 'failed') {
-        ws.close();
-      }
-    }
-  };
-
-  ws.onerror = (err) => console.error('WebSocket error:', err);
-  ws.onclose = () => console.log('WebSocket closed');
-
-  return ws;
-}
-
-// 3. 完整示例：兑换并实时监听
-async function redeemAndWatch(code, amount) {
-  // 先发起兑换
-  const res = await fetch('/api/redeem', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ code, amount })
-  });
-  const result = await res.json();
-
-  if (!result.success) {
-    console.error('兑换失败:', result.message);
-    return;
-  }
-
-  // 订阅状态推送
-  watchRedeemTask(code, (data) => {
-    console.log(`[${data.status}] ${data.message}`);
-
-    if (data.status === 'completed') {
-      console.log('充值完成！PayPal:', data.paypal_email);
-    }
-  });
-
-  // 跳转支付
-  window.open(result.data.approvalUrl);
-}
-```
-
-### WebSocket — wscat（命令行调试）
-
-```bash
-# 安装 wscat
-npm install -g wscat
-
-# 连接 WebSocket
-wscat -c ws://localhost:3000
-
-# 连接后发送订阅消息（手动输入）
-{"type":"subscribe","jobKey":"redeem_ABC123"}
 ```
 
 ---
 
-## 6. 业务流程图
+## 4. WebSocket
 
-### 兑换码充值流程
+### 4.1 连接
 
-```
-用户输入兑换码 + 金额
-        │
-        ▼
-  POST /api/redeem
-        │
-        ├── 失败 → 返回错误信息
-        │         （WebSocket 推送 status: failed）
-        │
-        └── 成功 → 返回 PayPal 支付链接
-                │  （WebSocket 推送 status: pending）
-                │
-                ▼
-        用户跳转 PayPal 完成支付
-                │
-                ▼
-        PayPal 回调确认
-                │  （WebSocket 推送 status: completed）
-                │
-                ▼
-      GET /api/redeem/status → 查询充值结果
-```
+当前项目支持任务级 WebSocket 订阅，用于推送任务状态和进度。
 
-### CDK 兑换流程
+### 4.2 常见消息类型
 
-```
-用户输入 CDK
-      │
-      ▼
-POST /api/verify-cdk ← 验证有效性
-      │
-      ├── 无效/已用 → 提示错误
-      │
-      └── 有效 → 发起激活
-              │  （WebSocket 推送 status: processing）
-              │
-              ├── 失败 → 返回错误
-              │         （WebSocket 推送 status: failed）
-              │
-              └── 成功（WebSocket 推送 status: completed）
-                      │
-                      ▼
-            GET /api/cdk/query ← 查询详情
-                      │
-                      ├── 自助类型 → 显示状态信息
-                      │
-                      └── 成品类型 → 显示下载选项
-                              │
-                              ▼
-                    GET /api/cdk/download ← 下载凭证
-                         (kind=sub2api / cpa)
-```
+- `task_update`
+- `progress`
+- `status`
+
+### 4.3 订阅内容
+
+通常需要传入 `jobKey`，服务端会按任务推送日志和状态。
+
+---
+
+## 5. 典型调用顺序
+
+1. `GET /api/health/ready`
+2. `POST /api/admin/login`
+3. `GET /api/admin/data`
+4. `POST /api/admin/products/generate` 或 `POST /api/redeem-product`
+5. 通过 WebSocket 监听任务进度
+6. 成品完成后调用 `GET /api/cdk/query` / `GET /api/cdk/download`
+
+---
+
+## 6. 备注
+
+- `README.md` 描述的是整体系统视角
+- `API_DOC.md` 只列当前仓库里实际存在或历史保留的路由
+- 若接口名称有变化，以 `server.js` 为准
